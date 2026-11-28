@@ -36,7 +36,7 @@ const packageJson: PackageJson = Schema.decodeUnknownSync(PackageJsonSchema)({
       deploy: { verb: "Deploy to", branches: { main: ["Production"] }, previews: false, sequentially: true },
       runsOnPullRequests: true,
       runsOn: "ubuntu-latest",
-      requiredSecrets: ["GITHUB_TOKEN"],
+      requiredSecrets: ["GH_PAGES_DEPLOY_TOKEN"],
     },
     "app-github-pages": { buildScript: "build", outputDir: "dist", domain: "docs.jive.sh" },
   },
@@ -51,6 +51,7 @@ const context: PipelineContext = {
 };
 
 const PUBLISHED = "c0ffee0000000000000000000000000000000000";
+const REPUBLISHED = "feed000000000000000000000000000000000000";
 const PREVIOUS = "deadbeef00000000000000000000000000000000";
 
 const legacySite: PagesSite = {
@@ -73,13 +74,16 @@ function pagesBuild(input: { readonly id: number; readonly status: string; reado
 interface Scenario {
   readonly environment?: string;
   readonly site?: Option.Option<PagesSite>;
+  /** What each call to publish answers, in order; the last answer repeats. A new commit by default. */
+  readonly publications?: ReadonlyArray<Publication>;
   /** What each call to latestBuild answers, in order; the last answer repeats. */
   readonly latestBuilds: ReadonlyArray<Option.Option<PagesBuild>>;
-  readonly requestBuild?: () => EffectGen<void, string>;
 }
 
 function deployWith(scenario: Scenario) {
   const calls: Array<{ readonly method: string; readonly input?: unknown }> = [];
+  const publications = scenario.publications ?? [{ commitSha: PUBLISHED, changed: true }];
+  let publishIndex = 0;
   let latestIndex = 0;
   const layers = Layer.mergeAll(
     PackageImpl.mockLayer({ *load(): EffectGen<PackageJson, string> { return packageJson; } }),
@@ -87,15 +91,13 @@ function deployWith(scenario: Scenario) {
     PublishingBranchImpl.mockLayer({
       *publish(input: PublishInput): EffectGen<Publication, string> {
         calls.push({ method: "publish", input: { ...input, remote: { ...input.remote, token: Option.map(input.remote.token, Redacted.value) } } });
-        return { commitSha: PUBLISHED, changed: true };
+        const answer = publications[Math.min(publishIndex, publications.length - 1)]!;
+        publishIndex += 1;
+        return answer;
       },
     }),
     PagesApiImpl.mockLayer({
       *getSite() { calls.push({ method: "getSite" }); return scenario.site ?? Option.some(legacySite); },
-      *requestBuild() {
-        calls.push({ method: "requestBuild" });
-        if (scenario.requestBuild !== undefined) yield* scenario.requestBuild();
-      },
       *latestBuild() {
         calls.push({ method: "latestBuild" });
         const answer = scenario.latestBuilds[Math.min(latestIndex, scenario.latestBuilds.length - 1)]!;
@@ -106,7 +108,7 @@ function deployWith(scenario: Scenario) {
   );
   const deploy = pipe(
     Effect.result(effunct(function* (): EffectGen<void, string, AppGithubPagesModules.Deployer> {
-      yield* (yield* appGithubPagesModules.Deployer).deploy({ environment: scenario.environment ?? "Production", context, token: Redacted.make("job-token") });
+      yield* (yield* appGithubPagesModules.Deployer).deploy({ environment: scenario.environment ?? "Production", context, token: Redacted.make("deploy-token") });
     })()),
     Effect.provide(pipe(DeployerImpl.Layer, Layer.provide(layers))),
   );
@@ -124,26 +126,66 @@ function deployWith(scenario: Scenario) {
 }
 
 const methods = (calls: ReadonlyArray<{ readonly method: string }>) => calls.map(({ method }) => method);
+const publishInputs = (calls: ReadonlyArray<{ readonly method: string; readonly input?: unknown }>) =>
+  calls.filter(({ method }) => method === "publish").map(({ input }) => input);
+
+const firstPublish = {
+  siteDir: "dist",
+  remote: { url: "https://github.com/jive-sh/docs.git", token: Option.some("deploy-token") },
+  branch: "gh-pages",
+  message: "Deploy jive-sh/docs@1a2b3c4d5e6f708192a3b4c5d6e7f80912345678 to Production",
+  newCommitWhenUnchanged: false,
+};
 
 describe("deploy", () => {
-  test("publishes the site, requests its build and waits until GitHub reports the published commit built", function* () {
+  test("publishes the site with the deploy token and waits until GitHub reports the build its push started built", function* () {
     const { result, calls } = yield* deployWith({
-      latestBuilds: [pagesBuild({ id: 1, status: "built", commit: PREVIOUS }), pagesBuild({ id: 1, status: "built", commit: PREVIOUS }), pagesBuild({ id: 2, status: "building", commit: PUBLISHED }), pagesBuild({ id: 2, status: "built", commit: PUBLISHED })],
+      latestBuilds: [pagesBuild({ id: 1, status: "built", commit: PREVIOUS }), pagesBuild({ id: 2, status: "building", commit: PUBLISHED }), pagesBuild({ id: 2, status: "built", commit: PUBLISHED })],
     });
     expect(result._tag).toBe("Success");
-    expect(methods(calls)).toEqual(["checkSite", "publish", "getSite", "latestBuild", "requestBuild", "latestBuild", "latestBuild", "latestBuild"]);
-    expect(calls[1]!.input).toEqual({
-      siteDir: "dist",
-      remote: { url: "https://github.com/jive-sh/docs.git", token: Option.some("job-token") },
-      branch: "gh-pages",
-      message: "Deploy jive-sh/docs@1a2b3c4d5e6f708192a3b4c5d6e7f80912345678 to Production",
-    });
+    expect(methods(calls)).toEqual(["checkSite", "publish", "getSite", "latestBuild", "latestBuild", "latestBuild"]);
+    expect(publishInputs(calls)).toEqual([firstPublish]);
   });
 
-  test("requests no build when GitHub has already built the published commit", function* () {
-    const { result, calls } = yield* deployWith({ latestBuilds: [pagesBuild({ id: 2, status: "built", commit: PUBLISHED })] });
+  test("waits for nothing when the branch already held the site and GitHub has built it", function* () {
+    const { result, calls } = yield* deployWith({
+      publications: [{ commitSha: PUBLISHED, changed: false }],
+      latestBuilds: [pagesBuild({ id: 2, status: "built", commit: PUBLISHED })],
+    });
     expect(result._tag).toBe("Success");
     expect(methods(calls)).toEqual(["checkSite", "publish", "getSite", "latestBuild"]);
+  });
+
+  test("waits for a build of the unchanged site that is still running, without pushing again", function* () {
+    const { result, calls } = yield* deployWith({
+      publications: [{ commitSha: PUBLISHED, changed: false }],
+      latestBuilds: [pagesBuild({ id: 2, status: "building", commit: PUBLISHED }), pagesBuild({ id: 2, status: "built", commit: PUBLISHED })],
+    });
+    expect(result._tag).toBe("Success");
+    expect(methods(calls)).toEqual(["checkSite", "publish", "getSite", "latestBuild", "latestBuild"]);
+  });
+
+  test("a rerun after a failed build pushes the same site again and waits for that commit's build", function* () {
+    const { result, calls } = yield* deployWith({
+      publications: [{ commitSha: PUBLISHED, changed: false }, { commitSha: REPUBLISHED, changed: true }],
+      latestBuilds: [
+        pagesBuild({ id: 1, status: "errored", commit: PUBLISHED, errorMessage: "Page build failed." }),
+        pagesBuild({ id: 1, status: "errored", commit: PUBLISHED, errorMessage: "Page build failed." }),
+        pagesBuild({ id: 2, status: "built", commit: REPUBLISHED }),
+      ],
+    });
+    expect(result._tag).toBe("Success");
+    expect(methods(calls)).toEqual(["checkSite", "publish", "getSite", "latestBuild", "publish", "latestBuild", "latestBuild"]);
+    expect(publishInputs(calls)).toEqual([firstPublish, { ...firstPublish, newCommitWhenUnchanged: true }]);
+  });
+
+  test("pushes the unchanged site again when GitHub never built it", function* () {
+    const { result, calls } = yield* deployWith({
+      publications: [{ commitSha: PUBLISHED, changed: false }, { commitSha: REPUBLISHED, changed: true }],
+      latestBuilds: [pagesBuild({ id: 1, status: "built", commit: PREVIOUS }), pagesBuild({ id: 2, status: "built", commit: REPUBLISHED })],
+    });
+    expect(result._tag).toBe("Success");
+    expect(methods(calls)).toEqual(["checkSite", "publish", "getSite", "latestBuild", "publish", "latestBuild"]);
   });
 
   test("fails with GitHub's reason when the build errors", function* () {
@@ -153,50 +195,19 @@ describe("deploy", () => {
     expect(result).toEqual(expect.objectContaining({ _tag: "Failure", failure: `GitHub Pages could not build ${PUBLISHED}: Page build failed.` }));
   });
 
-  test("a rerun after a failed build waits for the new build, not the old failure of the same commit", function* () {
-    const { result, calls } = yield* deployWith({
-      latestBuilds: [
-        pagesBuild({ id: 1, status: "errored", commit: PUBLISHED, errorMessage: "Page build failed." }),
-        pagesBuild({ id: 1, status: "errored", commit: PUBLISHED, errorMessage: "Page build failed." }),
-        pagesBuild({ id: 2, status: "building", commit: PUBLISHED }),
-        pagesBuild({ id: 2, status: "built", commit: PUBLISHED }),
-      ],
-    });
-    expect(result._tag).toBe("Success");
-    expect(methods(calls)).toEqual(["checkSite", "publish", "getSite", "latestBuild", "requestBuild", "latestBuild", "latestBuild", "latestBuild"]);
-  });
-
-  test("fails when GitHub refuses a rerun's build and only the old failure exists", function* () {
-    const { result } = yield* deployWith({
-      latestBuilds: [pagesBuild({ id: 1, status: "errored", commit: PUBLISHED, errorMessage: "Page build failed." })],
-      *requestBuild() { return yield* Effect.fail("GitHub refused requesting a Pages build with HTTP 409"); },
-    });
-    expect(result).toEqual(expect.objectContaining({ _tag: "Failure", failure: "GitHub refused requesting a Pages build with HTTP 409" }));
-  });
-
-  test("waits for a build of the commit already running when GitHub refuses a second", function* () {
-    const { result, calls } = yield* deployWith({
-      latestBuilds: [pagesBuild({ id: 1, status: "built", commit: PREVIOUS }), pagesBuild({ id: 2, status: "building", commit: PUBLISHED }), pagesBuild({ id: 2, status: "built", commit: PUBLISHED })],
-      *requestBuild() { return yield* Effect.fail("GitHub refused requesting a Pages build with HTTP 409"); },
-    });
-    expect(result._tag).toBe("Success");
-    expect(methods(calls)).toEqual(["checkSite", "publish", "getSite", "latestBuild", "requestBuild", "latestBuild", "latestBuild"]);
-  });
-
-  test("fails when GitHub refuses the build and none of the commit is running", function* () {
-    const { result, calls } = yield* deployWith({
-      latestBuilds: [pagesBuild({ id: 1, status: "built", commit: PREVIOUS })],
-      *requestBuild() { return yield* Effect.fail("GitHub refused requesting a Pages build with HTTP 403: Resource not accessible by integration"); },
-    });
-    expect(result).toEqual(expect.objectContaining({ _tag: "Failure", failure: "GitHub refused requesting a Pages build with HTTP 403: Resource not accessible by integration" }));
-    expect(methods(calls)).toEqual(["checkSite", "publish", "getSite", "latestBuild", "requestBuild", "latestBuild"]);
-  });
-
-  test("fails after the timeout when the build never finishes", function* () {
+  test("fails after the timeout, naming the token, when the push starts no build", function* () {
     const { result } = yield* deployWith({ latestBuilds: [pagesBuild({ id: 1, status: "built", commit: PREVIOUS })] });
     expect(result).toEqual(expect.objectContaining({
       _tag: "Failure",
-      failure: `GitHub Pages had not built ${PUBLISHED} after 10m; the latest build is of ${PREVIOUS}, built`,
+      failure: `GitHub Pages started no build of ${PUBLISHED} in 10m; the latest build is of ${PREVIOUS}, built. A push starts a build only when GH_PAGES_DEPLOY_TOKEN is a token other than the job's GITHUB_TOKEN`,
+    }));
+  });
+
+  test("fails after the timeout when the build never finishes", function* () {
+    const { result } = yield* deployWith({ latestBuilds: [pagesBuild({ id: 2, status: "building", commit: PUBLISHED })] });
+    expect(result).toEqual(expect.objectContaining({
+      _tag: "Failure",
+      failure: `GitHub Pages had not finished building ${PUBLISHED} after 10m; its build is building`,
     }));
   });
 

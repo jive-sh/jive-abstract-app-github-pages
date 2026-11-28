@@ -13,12 +13,17 @@ export interface PublishInput {
   readonly remote: GitRemote;
   readonly branch: string;
   readonly message: string;
+  /**
+   * Whether to push a new commit when the branch already holds exactly this site. A push is what starts a GitHub
+   * Pages build, so this is how a deploy rebuilds a site whose last build failed.
+   */
+  readonly newCommitWhenUnchanged: boolean;
 }
 
 export interface Publication {
   /** The commit the branch points at once the publish is done. */
   readonly commitSha: string;
-  /** Whether this publish pushed a new commit; false when the branch already held exactly this site. */
+  /** Whether this publish pushed a new commit; false when the branch already held exactly this site and none was asked for. */
   readonly changed: boolean;
 }
 

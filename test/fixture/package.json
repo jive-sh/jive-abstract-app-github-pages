@@ -28,7 +28,7 @@
       "runsOnPullRequests": true,
       "runsOn": "ubuntu-latest",
       "requiredSecrets": [
-        "GITHUB_TOKEN"
+        "GH_PAGES_DEPLOY_TOKEN"
       ]
     },
     "app-github-pages": {

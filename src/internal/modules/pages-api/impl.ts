@@ -38,11 +38,6 @@ export class PagesApiImpl extends implementing(appGithubPagesModules.PagesApi).u
     });
   }
 
-  *requestBuild(input: PagesApiInput): EffectGen<void, string> {
-    const response = yield* this.send(input, HttpClientRequest.post(this.url(input, "pages/builds")));
-    if (response.status !== 201) return yield* Effect.fail(yield* this.refusal({ response, what: "requesting a Pages build" }));
-  }
-
   *latestBuild(input: PagesApiInput): EffectGen<Option.Option<PagesBuild>, string> {
     const response = yield* this.send(input, HttpClientRequest.get(this.url(input, "pages/builds/latest")));
     if (response.status === 404) return Option.none();

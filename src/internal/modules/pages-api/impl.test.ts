@@ -112,23 +112,3 @@ describe("latestBuild", () => {
     expect(result).toEqual(expect.objectContaining({ _tag: "Success", success: Option.none() }));
   });
 });
-
-describe("requestBuild", () => {
-  test("posts to the builds endpoint and accepts the documented 201", function* () {
-    const { result, sent } = yield* withAnswer({ status: 201, body: JSON.stringify({ url: `${GITHUB_API_URL}/repos/jive-sh/docs/pages/builds/latest`, status: "queued" }) }, function* () {
-      yield* (yield* appGithubPagesModules.PagesApi).requestBuild(api);
-    });
-    expect(result._tag).toBe("Success");
-    expect(sent.map(({ method, url }) => ({ method, url }))).toEqual([{ method: "POST", url: `${GITHUB_API_URL}/repos/jive-sh/docs/pages/builds` }]);
-  });
-
-  test("fails with the missing permission GitHub names", function* () {
-    const { result } = yield* withAnswer({ status: 403, body: JSON.stringify({ message: "Resource not accessible by integration" }) }, function* () {
-      yield* (yield* appGithubPagesModules.PagesApi).requestBuild(api);
-    });
-    expect(result).toEqual(expect.objectContaining({
-      _tag: "Failure",
-      failure: "GitHub refused requesting a Pages build with HTTP 403: Resource not accessible by integration",
-    }));
-  });
-});

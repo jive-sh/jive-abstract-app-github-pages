@@ -15,8 +15,8 @@ test.each([
   expect(packageJson.devDependencies).toEqual(Option.some({ "jive-abstract-app-github-pages": "^0.1.0" }));
 });
 
-test("the scaffolded pipeline grants the deploy job's token what the deploy uses", () => {
+test("the scaffolded pipeline is the standard caller, granting only the ID token and the checkout's read", () => {
   const pipeline = scaffoldFiles({ packageName: "@acme/docs", domain: Option.none(), abstractVersion: "0.1.0" })[".github/workflows/pipeline.yml"]!;
-  expect(pipeline).toContain("permissions:\n  contents: write\n  pages: write\n  id-token: write\n");
+  expect(pipeline).toContain("permissions:\n  contents: read\n  id-token: write\n");
   expect(pipeline).toContain("uses: jive-sh/jive/.github/workflows/reusable-pipeline.yml@main");
 });

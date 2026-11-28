@@ -1,7 +1,7 @@
 import { Option } from "effect";
 import { REQUIRED_SCRIPTS } from "jive-abstract-library";
 import { ABSTRACT_PACKAGE_NAME, CLI_CMD_NAME } from "../common/constants";
-import { ABSTRACT_KEY, GITHUB_TOKEN_SECRET } from "./manifest";
+import { ABSTRACT_KEY, DEPLOY_TOKEN_SECRET } from "./manifest";
 
 /** What a new package is scaffolded from. */
 export interface ScaffoldInput {
@@ -30,8 +30,8 @@ function hookCommand(script: (typeof REQUIRED_SCRIPTS)[number]): string {
 }
 
 /**
- * The deploy job's token needs `contents: write` to push the publishing branch and `pages: write` to request its
- * build, and the caller workflow is what grants a job's token its permissions.
+ * Jive's standard caller. It grants only what the shared pipeline's jobs get, the checkout's `contents: read` and
+ * `id-token: write`: the deploy pushes with the package's own deploy token, never the job's.
  */
 const PIPELINE_YML = lines(
   "name: CI/CD Pipeline",
@@ -45,11 +45,10 @@ const PIPELINE_YML = lines(
   "  push:",
   "  workflow_dispatch:",
   "",
-  "# A reusable workflow can only reduce the caller's permissions, never raise them. The deploy pushes the site to",
-  "# the gh-pages branch (contents: write) and requests its GitHub Pages build (pages: write) with the job's token.",
+  "# The shared pipeline's jobs get an ID token and the checkout's read, nothing more; Jive's server decides from the",
+  `# ID token what the pipeline may reach. The deploy pushes gh-pages with the ${DEPLOY_TOKEN_SECRET} secret instead.`,
   "permissions:",
-  "  contents: write",
-  "  pages: write",
+  "  contents: read",
   "  id-token: write",
   "",
   "jobs:",
@@ -92,6 +91,8 @@ function readme(input: ScaffoldInput): string {
     `  \`build\` script with any generator that writes the site into \`jive.${ABSTRACT_KEY}.outputDir\`.`,
     `- \`bun run dev\` keeps \`package.schema.json\` current, so your editor checks the \`jive\` block in package.json.`,
     "- The repository's GitHub Pages source must be the `gh-pages` branch at `/`; the first deploy says so if it is not.",
+    `- The deploy pushes with the repository's \`${DEPLOY_TOKEN_SECRET}\` Actions secret: a fine-grained token limited to`,
+    "  this repository, with Contents read and write and Pages read. Record when it expires here.",
   );
 }
 
@@ -115,7 +116,7 @@ export function scaffoldFiles(input: ScaffoldInput): ScaffoldFiles {
           deploy: { verb: "Deploy to", branches: { main: ["Production"] }, previews: false, sequentially: true },
           runsOnPullRequests: true,
           runsOn: "ubuntu-latest",
-          requiredSecrets: [GITHUB_TOKEN_SECRET],
+          requiredSecrets: [DEPLOY_TOKEN_SECRET],
         },
         [ABSTRACT_KEY]: { buildScript: "build", outputDir: "dist", domain: Option.getOrNull(input.domain) },
       },

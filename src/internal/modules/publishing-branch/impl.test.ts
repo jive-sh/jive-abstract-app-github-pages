@@ -47,6 +47,7 @@ function publish(overrides: Partial<PublishInput> = {}) {
         remote: { url: remote, token: Option.none() },
         branch: "gh-pages",
         message: "Deploy test",
+        newCommitWhenUnchanged: false,
         ...overrides,
       });
     })()),
@@ -83,6 +84,16 @@ describe("publish", () => {
     expect(git(["--git-dir", remote, "rev-parse", "gh-pages"])).toBe(before);
   });
 
+  test("pushes a new commit of the same site when asked, so GitHub Pages builds it again", function* () {
+    const before = git(["--git-dir", remote, "rev-parse", "gh-pages"]);
+    const result = yield* publish({ message: "Deploy again", newCommitWhenUnchanged: true });
+    const after = git(["--git-dir", remote, "rev-parse", "gh-pages"]);
+    expect(result).toEqual(expect.objectContaining({ _tag: "Success", success: { commitSha: after, changed: true } }));
+    expect(after).not.toBe(before);
+    expect(git(["--git-dir", remote, "rev-parse", `${after}^`])).toBe(before);
+    expect(git(["--git-dir", remote, "rev-parse", `${after}^{tree}`])).toBe(git(["--git-dir", remote, "rev-parse", `${before}^{tree}`]));
+  });
+
   test("adds a commit on top of the last deploy, removing files the site no longer has", function* () {
     const before = git(["--git-dir", remote, "rev-parse", "gh-pages"]);
     writeSite({ "index.html": "<h1>two</h1>", ".nojekyll": "" });
@@ -113,7 +124,7 @@ describe("publish", () => {
     writeSite({ "index.html": "<h1>three</h1>", ".nojekyll": "" });
     const result = yield* pipe(
       Effect.result(effunct(function* () {
-        return yield* (yield* appGithubPagesModules.PublishingBranch).publish({ siteDir: site, remote: { url: remote, token: Option.none() }, branch: "gh-pages", message: "Deploy three" });
+        return yield* (yield* appGithubPagesModules.PublishingBranch).publish({ siteDir: site, remote: { url: remote, token: Option.none() }, branch: "gh-pages", message: "Deploy three", newCommitWhenUnchanged: false });
       })()),
       Effect.provide(pipe(PublishingBranchImpl.Layer, Layer.provideMerge(Layer.succeed(OSPlatform, failing)), Layer.provideMerge(BunFileSystem.layer))),
     );
@@ -143,6 +154,7 @@ describe("credentials", () => {
           remote: { url: "https://github.com/jive-sh/docs.git", token: Option.some(Redacted.make("job-token")) },
           branch: "gh-pages",
           message: "Deploy four",
+          newCommitWhenUnchanged: false,
         });
       })()),
       Effect.provide(pipe(PublishingBranchImpl.Layer, Layer.provideMerge(Layer.succeed(OSPlatform, recording)), Layer.provideMerge(BunFileSystem.layer))),

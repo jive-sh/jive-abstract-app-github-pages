@@ -61,7 +61,7 @@ export class PublishingBranchImpl extends implementing(appGithubPagesModules.Pub
     // Every file, ignore rules included: the site is exactly what the folder holds.
     yield* git(["add", "--all", "--force", "."]);
     const tree = (yield* git(["write-tree"])).trim();
-    if (Option.isSome(parent) && (yield* git(["rev-parse", `${parent.value}^{tree}`])).trim() === tree) {
+    if (!input.newCommitWhenUnchanged && Option.isSome(parent) && (yield* git(["rev-parse", `${parent.value}^{tree}`])).trim() === tree) {
       yield* Effect.log(`${input.branch} already holds this site, at ${parent.value}`);
       return { commitSha: parent.value, changed: false };
     }

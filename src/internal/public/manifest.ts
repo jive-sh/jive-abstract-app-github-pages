@@ -11,11 +11,12 @@ import { CicdSchema, makeJivePackageJsonSchema, type CicdConfig } from "jive-abs
 export const ABSTRACT_KEY = "app-github-pages";
 
 /**
- * The secret the deploy pushes and requests the Pages build with. It is the job's own token, which GitHub puts in
- * every workflow's secrets context (https://docs.github.com/en/actions/reference/workflows-and-actions/contexts),
- * so listing it in `cicd.requiredSecrets` is all a package does; nobody creates or stores it.
+ * The GitHub Actions secret the deploy pushes the publishing branch and reads its Pages builds with: a fine-grained
+ * token limited to the package's repository, with Contents read and write and Pages read. Jive's shared pipeline
+ * gives its jobs only an ID token, so the job's own GITHUB_TOKEN can neither push nor read Pages. The secret is
+ * scaffolding until Jive's server grants the push from that ID token.
  */
-export const GITHUB_TOKEN_SECRET = "GITHUB_TOKEN";
+export const DEPLOY_TOKEN_SECRET = "GH_PAGES_DEPLOY_TOKEN";
 
 /** Hook scripts, which the build script cannot be: the build hook runs it, so naming one would loop. */
 const HOOK_SCRIPT_PREFIX = "jive:cicd:";
@@ -104,8 +105,8 @@ export function crossFieldErrors(packageJson: Pick<PackageJson, "scripts" | "jiv
   if (targets.length > 1) {
     errors.push(`cicd.deploy.branches must deploy at most one environment from one branch, since a repository has one GitHub Pages site; it deploys ${targets.map(({ branch, environment }) => `"${environment}" from "${branch}"`).join(", ")}`);
   }
-  if (!(cicd.requiredSecrets ?? []).includes(GITHUB_TOKEN_SECRET)) {
-    errors.push(`cicd.requiredSecrets must include "${GITHUB_TOKEN_SECRET}": the deploy pushes the site and requests its GitHub Pages build with the job's own token, and the pipeline passes the hooks only the secrets listed there`);
+  if (!(cicd.requiredSecrets ?? []).includes(DEPLOY_TOKEN_SECRET)) {
+    errors.push(`cicd.requiredSecrets must include "${DEPLOY_TOKEN_SECRET}": the deploy pushes the site and reads its GitHub Pages build with that token, and the pipeline passes the hooks only the secrets listed there`);
   }
   if (buildScript.startsWith(HOOK_SCRIPT_PREFIX)) {
     errors.push(`jive.${ABSTRACT_KEY}.buildScript is "${buildScript}", a hook script; the build hook runs buildScript, so it must name the script that builds the site`);

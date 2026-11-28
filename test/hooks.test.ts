@@ -40,7 +40,7 @@ describe("hooks", () => {
     expect(exitCode).toBe(0);
     const config = JSON.parse(stdout);
     expect(config["app-github-pages"]).toEqual({ buildScript: "build", outputDir: "dist", domain: null });
-    expect(config.cicd.requiredSecrets).toEqual(["GITHUB_TOKEN"]);
+    expect(config.cicd.requiredSecrets).toEqual(["GH_PAGES_DEPLOY_TOKEN"]);
   });
 
   test("build runs the build script and adds .nojekyll, without a CNAME when domain is null", async () => {
@@ -86,10 +86,10 @@ describe("hooks", () => {
     expect((await hook("jive:cicd:upload-artifacts", { JIVE_PIPELINE_CONTEXT: JSON.stringify(context) })).exitCode).toBe(0);
   });
 
-  test("deploy refuses to run without the job's token", async () => {
-    const { exitCode, stderr } = await hook("jive:cicd:deploy", { GITHUB_TOKEN: "", JIVE_DEPLOY_ENVIRONMENT: "Production", JIVE_PIPELINE_CONTEXT: JSON.stringify(context) });
+  test("deploy refuses to run without the deploy token", async () => {
+    const { exitCode, stderr } = await hook("jive:cicd:deploy", { GH_PAGES_DEPLOY_TOKEN: "", JIVE_DEPLOY_ENVIRONMENT: "Production", JIVE_PIPELINE_CONTEXT: JSON.stringify(context) });
     expect(exitCode).toBe(1);
-    expect(stderr).toContain("GITHUB_TOKEN is not set");
+    expect(stderr).toContain("GH_PAGES_DEPLOY_TOKEN is not set");
   });
 });
 

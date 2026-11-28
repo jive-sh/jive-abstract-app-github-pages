@@ -35,12 +35,6 @@ export interface PagesBuild {
 export interface IPagesApi {
   /** The repository's Pages settings; none when the repository has no Pages site. Needs `pages: read`. */
   getSite(input: PagesApiInput): EffectGen<Option.Option<PagesSite>, string>;
-  /**
-   * Asks GitHub to build the site from its publishing branch. Needed after a push made with a job's token, which
-   * starts no build by itself ("Commits pushed by a GitHub Actions workflow that uses the GITHUB_TOKEN do not trigger
-   * a GitHub Pages build", https://docs.github.com/en/actions/concepts/security/github_token). Needs `pages: write`.
-   */
-  requestBuild(input: PagesApiInput): EffectGen<void, string>;
   /** The most recent build; none before the site's first. Needs `pages: read`. */
   latestBuild(input: PagesApiInput): EffectGen<Option.Option<PagesBuild>, string>;
 }
