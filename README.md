@@ -69,7 +69,7 @@ span fields:
 
 - `cicd.deploy.previews` is false, and `cicd.deploy.branches` deploys at most one environment from one branch: a
   repository has one GitHub Pages site, so there is nowhere else to deploy to.
-- `cicd.requiredSecrets` includes `GH_PAGES_DEPLOY_TOKEN`, the token the deploy pushes with, which Jive mints (see
+- `cicd.requiredSecrets` includes `GH_PAGES_DEPLOY_TOKEN`, the token the deploy pushes with (see
   [The deploy token](#the-deploy-token)). The pipeline passes the hooks only the secrets listed.
 - `buildScript` names a script in `package.json`, and not a `jive:cicd:*` hook, which would loop.
 
@@ -91,21 +91,19 @@ its `.github/workflows/pipeline.yml`.
 ## The deploy token
 
 Jive's shared pipeline gives its jobs an ID token and the checkout's read access (`id-token: write`, `contents:
-read`), and nothing more, so the job's own `GITHUB_TOKEN` can neither push `gh-pages` nor read the Pages API. The
-deploy pushes with `GH_PAGES_DEPLOY_TOKEN` instead, which the repository never sets: the shared pipeline's deploy job
-asks Jive's server for every required secret the repository doesn't set, signing in with its ID token, and the
-server mints this one from Jive's GitHub App ([jive-connector](https://github.com/apps/jive-connector)), which the
-repository's GitHub organization installs once:
-[install it](https://github.com/apps/jive-connector/installations/new).
+read`), and nothing more. The Jive server is to read that ID token to decide what the pipeline may reach, so the
+shared pipeline's permissions are never widened: a wider grant would apply to every package's pipeline at once. Until that
+server can grant the push, a package extending this abstract pushes with its own narrowly scoped token instead of the
+job's `GITHUB_TOKEN`.
 
-The server mints it only for the deploy job of the shared pipeline released from `jive-sh/jive`'s `main`, running on
-the repository's `main` after a push or a manual run, in a repository of an organization registered with Jive. The
-token is for that job's own repository, the one its ID token names, and lasts an hour, with these permissions
-([permissions for GitHub Apps](https://docs.github.com/en/rest/authentication/permissions-required-for-github-apps)):
+That token is the repository's `GH_PAGES_DEPLOY_TOKEN` GitHub Actions secret: a
+[fine-grained personal access token](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens#fine-grained-personal-access-tokens)
+limited to that one repository, with these permissions
+([permissions for fine-grained tokens](https://docs.github.com/en/rest/authentication/permissions-required-for-fine-grained-personal-access-tokens)):
 
 | Call | Permission |
 | --- | --- |
-| `git push` to `gh-pages` | Contents: write |
+| `git push` to `gh-pages` | Contents: read and write |
 | `GET /repos/{owner}/{repo}/pages` and `.../pages/builds/latest` | Pages: read |
 
 It needs no Pages write, because the deploy never requests a build: it waits for the one its push starts. GitHub
@@ -114,19 +112,20 @@ builds a branch-published site on every push to its source branch, except a push
 [GITHUB_TOKEN](https://docs.github.com/en/actions/concepts/security/github_token)). The Pages API also needs a token
 for a public repository: an unauthenticated `GET /repos/{owner}/{repo}/pages` answers 404.
 
-A pull request's build, a fork's included, never gets the token: it runs no deploy job and can't sign in to Jive.
-When the server refuses the token (the app isn't installed on the repository, or the job isn't one it hands the token
-to), the deploy job's Setup Secrets step prints the server's reason and fails. A repository may still set its own
-`GH_PAGES_DEPLOY_TOKEN` secret, which the pipeline uses instead of asking Jive. The `pipeline.yml` that `create`
-writes is Jive's standard caller, granting only `contents: read` and `id-token: write`.
+A repository secret reaches every pull request opened from a branch of the same repository, and not those from forks
+([using secrets](https://docs.github.com/en/actions/how-tos/write-workflows/choose-what-workflows-do/use-secrets#using-secrets-in-a-workflow)).
+So only people who can already push branches to the repository can open a pull request whose build sees it. The
+token is scaffolding with a removal date, its expiry: it goes once the Jive server grants the push from the
+pipeline's ID token. The `pipeline.yml` that `create` writes is Jive's standard caller, granting only `contents:
+read` and `id-token: write`.
 
 ## Limitations and open questions
 
 - **Pages must already be set up on the repository.** Creating a Pages site or changing its source needs the
   repository's Administration permission, which the deploy token does not have, so a repository without Pages, or whose
   source is not `gh-pages` at `/`, fails its deploy with the settings page to change. The site is published first,
-  so the branch is there to choose. Provisioning it needs Jive's GitHub App to ask for Administration write, which it
-  doesn't: it asks only for what its callers use.
+  so the branch is there to choose. Provisioning it belongs to a GitHub resource connector holding that permission
+  on Jive's server, which does not exist yet.
 - **https is not enforced.** "Enforce HTTPS" is a Pages setting needing the same Administration permission.
 - **The DNS record is not created.** `domain` makes GitHub Pages serve the site there; the record pointing the
   domain at GitHub Pages is yours to create at your DNS provider.

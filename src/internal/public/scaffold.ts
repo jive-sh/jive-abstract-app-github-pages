@@ -31,7 +31,7 @@ function hookCommand(script: (typeof REQUIRED_SCRIPTS)[number]): string {
 
 /**
  * Jive's standard caller. It grants only what the shared pipeline's jobs get, the checkout's `contents: read` and
- * `id-token: write`: the deploy pushes with the deploy token Jive's server mints for the deploy job, never the job's.
+ * `id-token: write`: the deploy pushes with the package's own deploy token, never the job's.
  */
 const PIPELINE_YML = lines(
   "name: CI/CD Pipeline",
@@ -46,7 +46,7 @@ const PIPELINE_YML = lines(
   "  workflow_dispatch:",
   "",
   "# The shared pipeline's jobs get an ID token and the checkout's read, nothing more; Jive's server decides from the",
-  `# ID token what the pipeline may reach, and mints the deploy job the ${DEPLOY_TOKEN_SECRET} it pushes gh-pages with.`,
+  `# ID token what the pipeline may reach. The deploy pushes gh-pages with the ${DEPLOY_TOKEN_SECRET} secret instead.`,
   "permissions:",
   "  contents: read",
   "  id-token: write",
@@ -91,9 +91,8 @@ function readme(input: ScaffoldInput): string {
     `  \`build\` script with any generator that writes the site into \`jive.${ABSTRACT_KEY}.outputDir\`.`,
     `- \`bun run dev\` keeps \`package.schema.json\` current, so your editor checks the \`jive\` block in package.json.`,
     "- The repository's GitHub Pages source must be the `gh-pages` branch at `/`; the first deploy says so if it is not.",
-    `- The deploy pushes with \`${DEPLOY_TOKEN_SECRET}\`, a token Jive's server mints for the deploy job from Jive's GitHub`,
-    "  App, limited to this repository, with Contents write and Pages read. The app must be installed on the repository's",
-    "  GitHub organization: https://github.com/apps/jive-connector/installations/new",
+    `- The deploy pushes with the repository's \`${DEPLOY_TOKEN_SECRET}\` Actions secret: a fine-grained token limited to`,
+    "  this repository, with Contents read and write and Pages read. Record when it expires here.",
   );
 }
 
