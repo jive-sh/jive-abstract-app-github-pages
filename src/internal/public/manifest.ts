@@ -11,10 +11,10 @@ import { CicdSchema, makeJivePackageJsonSchema, type CicdConfig } from "jive-abs
 export const ABSTRACT_KEY = "app-github-pages";
 
 /**
- * The GitHub Actions secret the deploy pushes the publishing branch and reads its Pages builds with: a fine-grained
- * token limited to the package's repository, with Contents read and write and Pages read. Jive's shared pipeline
- * gives its jobs only an ID token, so the job's own GITHUB_TOKEN can neither push nor read Pages. The secret is
- * scaffolding until Jive's server grants the push from that ID token.
+ * The token the deploy pushes the publishing branch and reads its Pages builds with: limited to the package's
+ * repository, with Contents write and Pages read. Jive's shared pipeline gives its jobs only an ID token, so the job's
+ * own GITHUB_TOKEN can neither push nor read Pages; the deploy job asks Jive's server for this one, which mints it
+ * from Jive's GitHub App, judged from that ID token.
  */
 export const DEPLOY_TOKEN_SECRET = "GH_PAGES_DEPLOY_TOKEN";
 
