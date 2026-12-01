@@ -1,20 +1,16 @@
-import type { Redacted } from "effect";
 import type { EffectGen } from "effective-modules";
 import type { PipelineContext } from "jive-abstract-library";
 
 export interface DeployInput {
   readonly environment: string;
   readonly context: PipelineContext;
-  /** The deploy token, allowed to push the publishing branch and to read the repository's Pages site and builds. */
-  readonly token: Redacted.Redacted<string>;
 }
 
 export interface IDeployer {
   /**
-   * Publishes the built site to the repository's publishing branch and waits for the GitHub Pages build its push
-   * starts, failing unless GitHub reports the published commit built. Checks first that the site is built and that
-   * `environment` is the one the package deploys, and after publishing that the repository's Pages source is that
-   * branch, so a site GitHub would never serve fails the deploy instead of passing it.
+   * Hands the built site to Jive, which publishes it, and waits until GitHub Pages serves it. Checks first that the
+   * site is built and that `environment` is the one the package deploys. Jive refuses a repository whose GitHub Pages
+   * would not serve what it publishes before publishing anything, and its reason fails the deploy.
    */
   deploy(input: DeployInput): EffectGen<void, string>;
 }

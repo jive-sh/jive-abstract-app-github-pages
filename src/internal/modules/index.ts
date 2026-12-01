@@ -2,17 +2,17 @@ import { interfaces } from "effective-modules";
 import type { IDeployer } from "./deployer/interface";
 import type { IHttpsProbe } from "./https-probe/interface";
 import type { IPackage } from "./package/interface";
-import type { IPagesApi } from "./pages-api/interface";
-import type { IPublishingBranch } from "./publishing-branch/interface";
+import type { IJiveSites } from "./jive-sites/interface";
 import type { IScaffold } from "./scaffold/interface";
 import type { ISite } from "./site/interface";
+import type { ISiteArchive } from "./site-archive/interface";
 
 export enum AppGithubPagesModules {
   Package = "Package",
   Site = "Site",
   HttpsProbe = "HttpsProbe",
-  PublishingBranch = "PublishingBranch",
-  PagesApi = "PagesApi",
+  SiteArchive = "SiteArchive",
+  JiveSites = "JiveSites",
   Deployer = "Deployer",
   Scaffold = "Scaffold",
 }
@@ -21,8 +21,8 @@ export const appGithubPagesModules = interfaces<AppGithubPagesModules, {
   Package: IPackage;
   Site: ISite;
   HttpsProbe: IHttpsProbe;
-  PublishingBranch: IPublishingBranch;
-  PagesApi: IPagesApi;
+  SiteArchive: ISiteArchive;
+  JiveSites: IJiveSites;
   Deployer: IDeployer;
   Scaffold: IScaffold;
 }>(AppGithubPagesModules);

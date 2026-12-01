@@ -10,14 +10,6 @@ import { CicdSchema, makeJivePackageJsonSchema, type CicdConfig } from "jive-abs
 /** The abstract's own block under `jive`, named after its kind as every abstract's block is. */
 export const ABSTRACT_KEY = "app-github-pages";
 
-/**
- * The GitHub Actions secret the deploy pushes the publishing branch and reads its Pages builds with: a fine-grained
- * token limited to the package's repository, with Contents read and write and Pages read. Jive's shared pipeline
- * gives its jobs only an ID token, so the job's own GITHUB_TOKEN can neither push nor read Pages. The secret is
- * scaffolding until Jive's server grants the push from that ID token.
- */
-export const DEPLOY_TOKEN_SECRET = "GH_PAGES_DEPLOY_TOKEN";
-
 /** Hook scripts, which the build script cannot be: the build hook runs it, so naming one would loop. */
 const HOOK_SCRIPT_PREFIX = "jive:cicd:";
 
@@ -104,9 +96,6 @@ export function crossFieldErrors(packageJson: Pick<PackageJson, "scripts" | "jiv
   const targets = deployTargets(cicd);
   if (targets.length > 1) {
     errors.push(`cicd.deploy.branches must deploy at most one environment from one branch, since a repository has one GitHub Pages site; it deploys ${targets.map(({ branch, environment }) => `"${environment}" from "${branch}"`).join(", ")}`);
-  }
-  if (!(cicd.requiredSecrets ?? []).includes(DEPLOY_TOKEN_SECRET)) {
-    errors.push(`cicd.requiredSecrets must include "${DEPLOY_TOKEN_SECRET}": the deploy pushes the site and reads its GitHub Pages build with that token, and the pipeline passes the hooks only the secrets listed there`);
   }
   if (buildScript.startsWith(HOOK_SCRIPT_PREFIX)) {
     errors.push(`jive.${ABSTRACT_KEY}.buildScript is "${buildScript}", a hook script; the build hook runs buildScript, so it must name the script that builds the site`);

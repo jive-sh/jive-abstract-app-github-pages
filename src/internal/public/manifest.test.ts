@@ -18,7 +18,7 @@ function manifest(overrides: { readonly cicd?: object; readonly site?: object; r
         deploy: { verb: "Deploy to", branches: { main: ["Production"] }, previews: false, sequentially: true },
         runsOnPullRequests: true,
         runsOn: "ubuntu-latest",
-        requiredSecrets: ["GH_PAGES_DEPLOY_TOKEN"],
+        requiredSecrets: [],
         ...overrides.cicd,
       },
       "app-github-pages": { buildScript: "build", outputDir: "dist", domain: "docs.jive.sh", ...overrides.site },
@@ -71,7 +71,6 @@ describe("crossFieldErrors", () => {
     { case: "previews on", cicd: deploy({ main: ["Production"] }, true), error: "cicd.deploy.previews must be false" },
     { case: "two environments", cicd: deploy({ main: ["Staging", "Production"] }), error: 'it deploys "Staging" from "main", "Production" from "main"' },
     { case: "two branches", cicd: deploy({ main: ["Production"], release: ["Production"] }), error: "at most one environment from one branch" },
-    { case: "no GH_PAGES_DEPLOY_TOKEN", cicd: { requiredSecrets: ["NPM_TOKEN"] }, error: 'cicd.requiredSecrets must include "GH_PAGES_DEPLOY_TOKEN"' },
   ])("refuses $case", ({ cicd, error }) => {
     expect(crossFieldErrors(decode(manifest({ cicd })))).toEqual([expect.stringContaining(error)]);
   });
