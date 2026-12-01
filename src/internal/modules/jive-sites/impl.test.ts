@@ -140,6 +140,13 @@ describe("a failure", () => {
     }
   }
 
+  test("omits decoder details from a malformed Convex success response", function* () {
+    const { result } = yield* withAnswers({ answers: [success({ status: SESSION_TOKEN })] }, function* () {
+      return yield* (yield* appGithubPagesModules.JiveSites).publish({ session, archiveId: "archive-1", message: "Deploy" });
+    });
+    expect(result._tag === "Failure" ? result.failure : "").toBe("sites:publish answered in an unexpected shape");
+  });
+
   test("of GitHub's ID token service shows no token", function* () {
     const { result, sent } = yield* withAnswers({ answers: [json({ token: ID_TOKEN })] }, function* () { return yield* (yield* appGithubPagesModules.JiveSites).signIn(); });
     expect(result._tag).toBe("Failure");
