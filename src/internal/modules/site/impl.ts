@@ -1,11 +1,16 @@
 import { Effect, FileSystem, Option, pipe } from "effect";
 import { implementing, type EffectGen } from "effective-modules";
+import { gzipSync } from "fflate";
 import { OSPlatform } from "jive-abstract-library";
+import { packTar, type TarEntry } from "modern-tar";
 import { join } from "node:path";
 import { SITE_FILES, SITE_INDEX_FILE } from "../../common/constants";
 import { ABSTRACT_KEY, type AppGithubPagesConfig } from "../../public/manifest";
 import { appGithubPagesModules } from "../index";
 import type { ISite } from "./interface";
+
+/** Every file's time in the archive, and the archive's own, so the same site always packs to the same bytes. */
+const ARCHIVE_MTIME = new Date(0);
 
 export class SiteImpl extends implementing(appGithubPagesModules.Site).uses(OSPlatform, FileSystem.FileSystem) implements ISite {
   *build(config: AppGithubPagesConfig): EffectGen<void, string> {
@@ -57,6 +62,33 @@ export class SiteImpl extends implementing(appGithubPagesModules.Site).uses(OSPl
     if (problems.length > 0) {
       return yield* Effect.fail(`${config.outputDir} is not a site ready to publish; run jive:cicd:build:\n${problems.map((problem) => `  - ${problem}`).join("\n")}`);
     }
+  }
+
+  *archive(config: AppGithubPagesConfig): EffectGen<Uint8Array, string> {
+    const files = yield* this.siteFiles({ root: config.outputDir, relative: "" });
+    const entries: Array<TarEntry> = [];
+    for (const path of [...files].sort()) {
+      const body = yield* pipe(this.getDependency(FileSystem.FileSystem).readFile(join(config.outputDir, path)), Effect.mapError((e) => `Cannot read ${join(config.outputDir, path)}: ${e.message}`));
+      entries.push({ header: { name: path, size: body.byteLength, type: "file", mode: 0o644, mtime: ARCHIVE_MTIME }, body });
+    }
+    const tar = yield* Effect.tryPromise({ try: () => packTar(entries), catch: (error) => `Cannot pack ${config.outputDir} as a tar: ${String(error)}` });
+    const archive = gzipSync(tar, { mtime: ARCHIVE_MTIME });
+    yield* Effect.log(`Packed ${entries.length} files of ${config.outputDir} into a ${archive.byteLength}-byte archive`);
+    return archive;
+  }
+
+  /** Every file under `root`/`relative`, as a path relative to `root` with "/" between folders. */
+  private *siteFiles(input: { readonly root: string; readonly relative: string }): EffectGen<ReadonlyArray<string>, string> {
+    const folder = join(input.root, input.relative);
+    const entries = yield* pipe(this.getDependency(FileSystem.FileSystem).readDirectoryEntries(folder), Effect.mapError((e) => `Cannot list ${folder}: ${e.message}`));
+    const files: Array<string> = [];
+    for (const entry of entries) {
+      const relative = input.relative === "" ? entry.name : `${input.relative}/${entry.name}`;
+      if (entry.type === "File") files.push(relative);
+      else if (entry.type === "Directory") files.push(...yield* this.siteFiles({ root: input.root, relative }));
+      else return yield* Effect.fail(`${join(input.root, relative)} is a ${entry.type}, not a file; the site may hold only files and folders`);
+    }
+    return files;
   }
 
   private *exists(path: string): EffectGen<boolean, string> {

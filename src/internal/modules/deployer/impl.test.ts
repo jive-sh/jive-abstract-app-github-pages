@@ -1,21 +1,22 @@
 import { describe, expect, test as buntest } from "bun:test";
-import { Duration, Effect, Fiber, Layer, Option, Redacted, Schema, pipe } from "effect";
+import { Duration, Effect, Fiber, Layer, Redacted, Schema, pipe } from "effect";
 import { TestClock } from "effect/testing";
 import { effunct, type EffectGen } from "effective-modules";
 import type { PipelineContext } from "jive-abstract-library";
+import type { IdTokenRequest } from "../github-actions-id-token/interface";
 import { AppGithubPagesModules, appGithubPagesModules } from "../index";
+import { OrganizationDirectoryImpl } from "../organization-directory/impl";
+import type { OrganizationServer } from "../organization-directory/interface";
+import { OrganizationSitesImpl } from "../organization-sites/impl";
+import type { SitePublication } from "../organization-sites/interface";
 import { PackageImpl } from "../package/impl";
-import { PagesApiImpl } from "../pages-api/impl";
-import type { PagesBuild, PagesSite } from "../pages-api/interface";
-import { PublishingBranchImpl } from "../publishing-branch/impl";
-import type { Publication, PublishInput } from "../publishing-branch/interface";
 import { SiteImpl } from "../site/impl";
 import { PackageJsonSchema, type PackageJson } from "../../public/manifest";
 import { BUILD_POLL_INTERVAL, BUILD_TIMEOUT, DeployerImpl } from "./impl";
 
 /**
- * DeployerImpl against fake modules: the order of its calls to the publishing branch and the Pages API, and how each
- * answer GitHub can give ends the deploy. The clock is a test clock, so waiting for a build takes no time.
+ * DeployerImpl against fake modules: the order of its calls to the site, Jive's directory and the organization's
+ * server, and how each answer ends the deploy. The clock is a test clock, so waiting for a build takes no time.
  */
 
 function test(name: string, body: () => EffectGen<void, any, never>) {
@@ -36,7 +37,7 @@ const packageJson: PackageJson = Schema.decodeUnknownSync(PackageJsonSchema)({
       deploy: { verb: "Deploy to", branches: { main: ["Production"] }, previews: false, sequentially: true },
       runsOnPullRequests: true,
       runsOn: "ubuntu-latest",
-      requiredSecrets: ["GH_PAGES_DEPLOY_TOKEN"],
+      requiredSecrets: [],
     },
     "app-github-pages": { buildScript: "build", outputDir: "dist", domain: "docs.jive.sh" },
   },
@@ -50,65 +51,57 @@ const context: PipelineContext = {
   event: { type: "COMMIT" },
 };
 
+const idTokenRequest: IdTokenRequest = { url: "https://token.example/request", token: Redacted.make("request-token") };
+const ARCHIVE = new Uint8Array([31, 139, 8, 0]);
 const PUBLISHED = "c0ffee0000000000000000000000000000000000";
-const REPUBLISHED = "feed000000000000000000000000000000000000";
-const PREVIOUS = "deadbeef00000000000000000000000000000000";
-
-const legacySite: PagesSite = {
-  buildType: Option.some("legacy"),
-  source: Option.some({ branch: "gh-pages", path: "/" }),
-  cname: Option.some("docs.jive.sh"),
-  htmlUrl: "https://docs.jive.sh/",
-};
-
-/** A build, told apart from others by its id, as GitHub's build URLs are. */
-function pagesBuild(input: { readonly id: number; readonly status: string; readonly commit: string; readonly errorMessage?: string }): Option.Option<PagesBuild> {
-  return Option.some({
-    url: `https://api.github.com/repos/jive-sh/docs/pages/builds/${input.id}`,
-    status: input.status,
-    commit: input.commit,
-    errorMessage: Option.fromUndefinedOr(input.errorMessage),
-  });
-}
+const SERVER: OrganizationServer = { organization: "jive-sh", url: "https://jive-sh-org.convex.cloud" };
 
 interface Scenario {
   readonly environment?: string;
-  readonly site?: Option.Option<PagesSite>;
-  /** What each call to publish answers, in order; the last answer repeats. A new commit by default. */
-  readonly publications?: ReadonlyArray<Publication>;
-  /** What each call to latestBuild answers, in order; the last answer repeats. */
-  readonly latestBuilds: ReadonlyArray<Option.Option<PagesBuild>>;
+  readonly directory?: { readonly refusal: string };
+  readonly publish?: { readonly refusal: string };
+  /** What each call to publication answers, in order; the last answer repeats. */
+  readonly publications: ReadonlyArray<SitePublication>;
+}
+
+interface Call {
+  readonly method: string;
+  readonly input?: unknown;
 }
 
 function deployWith(scenario: Scenario) {
-  const calls: Array<{ readonly method: string; readonly input?: unknown }> = [];
-  const publications = scenario.publications ?? [{ commitSha: PUBLISHED, changed: true }];
-  let publishIndex = 0;
-  let latestIndex = 0;
+  const calls: Array<Call> = [];
+  let publicationIndex = 0;
   const layers = Layer.mergeAll(
     PackageImpl.mockLayer({ *load(): EffectGen<PackageJson, string> { return packageJson; } }),
-    SiteImpl.mockLayer({ *check() { calls.push({ method: "checkSite" }); } }),
-    PublishingBranchImpl.mockLayer({
-      *publish(input: PublishInput): EffectGen<Publication, string> {
-        calls.push({ method: "publish", input: { ...input, remote: { ...input.remote, token: Option.map(input.remote.token, Redacted.value) } } });
-        const answer = publications[Math.min(publishIndex, publications.length - 1)]!;
-        publishIndex += 1;
-        return answer;
+    SiteImpl.mockLayer({
+      *check() { calls.push({ method: "checkSite" }); },
+      *archive() { calls.push({ method: "archive" }); return ARCHIVE; },
+    }),
+    OrganizationDirectoryImpl.mockLayer({
+      *serverOf(input: { readonly organization: string; readonly idTokenRequest: IdTokenRequest }): EffectGen<OrganizationServer, string> {
+        calls.push({ method: "serverOf", input: { organization: input.organization, idTokenRequest: input.idTokenRequest === idTokenRequest } });
+        if (scenario.directory !== undefined) return yield* Effect.fail(scenario.directory.refusal);
+        return SERVER;
       },
     }),
-    PagesApiImpl.mockLayer({
-      *getSite() { calls.push({ method: "getSite" }); return scenario.site ?? Option.some(legacySite); },
-      *latestBuild() {
-        calls.push({ method: "latestBuild" });
-        const answer = scenario.latestBuilds[Math.min(latestIndex, scenario.latestBuilds.length - 1)]!;
-        latestIndex += 1;
+    OrganizationSitesImpl.mockLayer({
+      *publish(input: { readonly server: OrganizationServer; readonly idTokenRequest: IdTokenRequest; readonly archive: Uint8Array; readonly message: string }): EffectGen<string, string> {
+        calls.push({ method: "publish", input: { server: input.server, archive: input.archive === ARCHIVE, message: input.message, idTokenRequest: input.idTokenRequest === idTokenRequest } });
+        if (scenario.publish !== undefined) return yield* Effect.fail(scenario.publish.refusal);
+        return PUBLISHED;
+      },
+      *publication(input: { readonly server: OrganizationServer; readonly idTokenRequest: IdTokenRequest; readonly revision: string }): EffectGen<SitePublication, string> {
+        calls.push({ method: "publication", input: { revision: input.revision } });
+        const answer = scenario.publications[Math.min(publicationIndex, scenario.publications.length - 1)]!;
+        publicationIndex += 1;
         return answer;
       },
     }),
   );
   const deploy = pipe(
     Effect.result(effunct(function* (): EffectGen<void, string, AppGithubPagesModules.Deployer> {
-      yield* (yield* appGithubPagesModules.Deployer).deploy({ environment: scenario.environment ?? "Production", context, token: Redacted.make("deploy-token") });
+      yield* (yield* appGithubPagesModules.Deployer).deploy({ environment: scenario.environment ?? "Production", context, idTokenRequest });
     })()),
     Effect.provide(pipe(DeployerImpl.Layer, Layer.provide(layers))),
   );
@@ -125,112 +118,54 @@ function deployWith(scenario: Scenario) {
   );
 }
 
-const methods = (calls: ReadonlyArray<{ readonly method: string }>) => calls.map(({ method }) => method);
-const publishInputs = (calls: ReadonlyArray<{ readonly method: string; readonly input?: unknown }>) =>
-  calls.filter(({ method }) => method === "publish").map(({ input }) => input);
-
-const firstPublish = {
-  siteDir: "dist",
-  remote: { url: "https://github.com/jive-sh/docs.git", token: Option.some("deploy-token") },
-  branch: "gh-pages",
-  message: "Deploy jive-sh/docs@1a2b3c4d5e6f708192a3b4c5d6e7f80912345678 to Production",
-  newCommitWhenUnchanged: false,
-};
+const methods = (calls: ReadonlyArray<Call>) => calls.map(({ method }) => method);
 
 describe("deploy", () => {
-  test("publishes the site with the deploy token and waits until GitHub reports the build its push started built", function* () {
-    const { result, calls } = yield* deployWith({
-      latestBuilds: [pagesBuild({ id: 1, status: "built", commit: PREVIOUS }), pagesBuild({ id: 2, status: "building", commit: PUBLISHED }), pagesBuild({ id: 2, status: "built", commit: PUBLISHED })],
-    });
+  test("has the repository owner's organization publish the archived site, then waits until GitHub Pages serves the commit", function* () {
+    const { result, calls } = yield* deployWith({ publications: [{ status: "building" }, { status: "building" }, { status: "served" }] });
     expect(result._tag).toBe("Success");
-    expect(methods(calls)).toEqual(["checkSite", "publish", "getSite", "latestBuild", "latestBuild", "latestBuild"]);
-    expect(publishInputs(calls)).toEqual([firstPublish]);
+    expect(methods(calls)).toEqual(["checkSite", "archive", "serverOf", "publish", "publication", "publication", "publication"]);
+    expect(calls[2]!.input).toEqual({ organization: "jive-sh", idTokenRequest: true });
+    expect(calls[3]!.input).toEqual({
+      server: SERVER,
+      archive: true,
+      message: "Deploy jive-sh/docs@1a2b3c4d5e6f708192a3b4c5d6e7f80912345678 to Production",
+      idTokenRequest: true,
+    });
+    expect(calls.slice(4).map(({ input }) => input)).toEqual([{ revision: PUBLISHED }, { revision: PUBLISHED }, { revision: PUBLISHED }]);
   });
 
-  test("waits for nothing when the branch already held the site and GitHub has built it", function* () {
-    const { result, calls } = yield* deployWith({
-      publications: [{ commitSha: PUBLISHED, changed: false }],
-      latestBuilds: [pagesBuild({ id: 2, status: "built", commit: PUBLISHED })],
-    });
+  test("waits for nothing more once the published commit is served", function* () {
+    const { result, calls } = yield* deployWith({ publications: [{ status: "served" }] });
     expect(result._tag).toBe("Success");
-    expect(methods(calls)).toEqual(["checkSite", "publish", "getSite", "latestBuild"]);
+    expect(methods(calls)).toEqual(["checkSite", "archive", "serverOf", "publish", "publication"]);
   });
 
-  test("waits for a build of the unchanged site that is still running, without pushing again", function* () {
-    const { result, calls } = yield* deployWith({
-      publications: [{ commitSha: PUBLISHED, changed: false }],
-      latestBuilds: [pagesBuild({ id: 2, status: "building", commit: PUBLISHED }), pagesBuild({ id: 2, status: "built", commit: PUBLISHED })],
-    });
-    expect(result._tag).toBe("Success");
-    expect(methods(calls)).toEqual(["checkSite", "publish", "getSite", "latestBuild", "latestBuild"]);
-  });
-
-  test("a rerun after a failed build pushes the same site again and waits for that commit's build", function* () {
-    const { result, calls } = yield* deployWith({
-      publications: [{ commitSha: PUBLISHED, changed: false }, { commitSha: REPUBLISHED, changed: true }],
-      latestBuilds: [
-        pagesBuild({ id: 1, status: "errored", commit: PUBLISHED, errorMessage: "Page build failed." }),
-        pagesBuild({ id: 1, status: "errored", commit: PUBLISHED, errorMessage: "Page build failed." }),
-        pagesBuild({ id: 2, status: "built", commit: REPUBLISHED }),
-      ],
-    });
-    expect(result._tag).toBe("Success");
-    expect(methods(calls)).toEqual(["checkSite", "publish", "getSite", "latestBuild", "publish", "latestBuild", "latestBuild"]);
-    expect(publishInputs(calls)).toEqual([firstPublish, { ...firstPublish, newCommitWhenUnchanged: true }]);
-  });
-
-  test("pushes the unchanged site again when GitHub never built it", function* () {
-    const { result, calls } = yield* deployWith({
-      publications: [{ commitSha: PUBLISHED, changed: false }, { commitSha: REPUBLISHED, changed: true }],
-      latestBuilds: [pagesBuild({ id: 1, status: "built", commit: PREVIOUS }), pagesBuild({ id: 2, status: "built", commit: REPUBLISHED })],
-    });
-    expect(result._tag).toBe("Success");
-    expect(methods(calls)).toEqual(["checkSite", "publish", "getSite", "latestBuild", "publish", "latestBuild"]);
-  });
-
-  test("fails with GitHub's reason when the build errors", function* () {
-    const { result } = yield* deployWith({
-      latestBuilds: [Option.none(), pagesBuild({ id: 2, status: "errored", commit: PUBLISHED, errorMessage: "Page build failed." })],
-    });
+  test("fails with GitHub's reason when the build fails", function* () {
+    const { result } = yield* deployWith({ publications: [{ status: "building" }, { status: "failed", reason: "Page build failed." }] });
     expect(result).toEqual(expect.objectContaining({ _tag: "Failure", failure: `GitHub Pages could not build ${PUBLISHED}: Page build failed.` }));
   });
 
-  test("fails after the timeout, naming the token, when the push starts no build", function* () {
-    const { result } = yield* deployWith({ latestBuilds: [pagesBuild({ id: 1, status: "built", commit: PREVIOUS })] });
-    expect(result).toEqual(expect.objectContaining({
-      _tag: "Failure",
-      failure: `GitHub Pages started no build of ${PUBLISHED} in 10m; the latest build is of ${PREVIOUS}, built. A push starts a build only when GH_PAGES_DEPLOY_TOKEN is a token other than the job's GITHUB_TOKEN`,
-    }));
-  });
-
   test("fails after the timeout when the build never finishes", function* () {
-    const { result } = yield* deployWith({ latestBuilds: [pagesBuild({ id: 2, status: "building", commit: PUBLISHED })] });
-    expect(result).toEqual(expect.objectContaining({
-      _tag: "Failure",
-      failure: `GitHub Pages had not finished building ${PUBLISHED} after 10m; its build is building`,
-    }));
+    const { result, calls } = yield* deployWith({ publications: [{ status: "building" }] });
+    expect(result).toEqual(expect.objectContaining({ _tag: "Failure", failure: `GitHub Pages had not finished building ${PUBLISHED} after 10m` }));
+    expect(methods(calls).filter((method) => method === "publication").length).toBe(Duration.toMillis(BUILD_TIMEOUT) / Duration.toMillis(BUILD_POLL_INTERVAL) + 1);
   });
 
-  test("fails, after publishing, when the repository has no Pages site", function* () {
-    const { result, calls } = yield* deployWith({ site: Option.none(), latestBuilds: [Option.none()] });
-    expect(result._tag).toBe("Failure");
-    expect(result._tag === "Failure" ? result.failure : "").toContain("jive-sh/docs has no GitHub Pages site");
-    expect(result._tag === "Failure" ? result.failure : "").toContain("https://github.com/jive-sh/docs/settings/pages");
-    expect(methods(calls)).toEqual(["checkSite", "publish", "getSite"]);
+  test("publishes nothing when Jive answers no server for the organization", function* () {
+    const { result, calls } = yield* deployWith({ directory: { refusal: "Jive answers no server of the organization jive-sh to this job" }, publications: [{ status: "served" }] });
+    expect(result).toEqual(expect.objectContaining({ _tag: "Failure", failure: "Jive answers no server of the organization jive-sh to this job" }));
+    expect(methods(calls)).toEqual(["checkSite", "archive", "serverOf"]);
   });
 
-  test("fails when the repository's Pages are published by a workflow instead of the branch", function* () {
-    const { result } = yield* deployWith({ site: Option.some({ ...legacySite, buildType: Option.some("workflow") }), latestBuilds: [Option.none()] });
-    expect(result._tag === "Failure" ? result.failure : "").toContain("its Pages source is GitHub Actions, not the branch gh-pages at /");
-  });
-
-  test("fails when the repository publishes another branch", function* () {
-    const { result } = yield* deployWith({ site: Option.some({ ...legacySite, source: Option.some({ branch: "main", path: "/docs" }) }), latestBuilds: [Option.none()] });
-    expect(result._tag === "Failure" ? result.failure : "").toContain("its Pages source is the branch main at /docs, not the branch gh-pages at /");
+  test("asks nothing more when the organization's server refuses the publish", function* () {
+    const { result, calls } = yield* deployWith({ publish: { refusal: "jive-sh's server refused publishing the site: a pull_request run may not publish" }, publications: [{ status: "served" }] });
+    expect(result).toEqual(expect.objectContaining({ _tag: "Failure", failure: "jive-sh's server refused publishing the site: a pull_request run may not publish" }));
+    expect(methods(calls)).toEqual(["checkSite", "archive", "serverOf", "publish"]);
   });
 
   test("refuses an environment the package does not deploy, before touching anything", function* () {
-    const { result, calls } = yield* deployWith({ environment: "Staging", latestBuilds: [Option.none()] });
+    const { result, calls } = yield* deployWith({ environment: "Staging", publications: [{ status: "served" }] });
     expect(result).toEqual(expect.objectContaining({ _tag: "Failure", failure: '"Staging" is not the environment this package deploys its site to ("Production")' }));
     expect(calls).toEqual([]);
   });

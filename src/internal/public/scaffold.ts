@@ -1,7 +1,7 @@
 import { Option } from "effect";
 import { REQUIRED_SCRIPTS } from "jive-abstract-library";
 import { ABSTRACT_PACKAGE_NAME, CLI_CMD_NAME } from "../common/constants";
-import { ABSTRACT_KEY, DEPLOY_TOKEN_SECRET } from "./manifest";
+import { ABSTRACT_KEY } from "./manifest";
 
 /** What a new package is scaffolded from. */
 export interface ScaffoldInput {
@@ -31,7 +31,7 @@ function hookCommand(script: (typeof REQUIRED_SCRIPTS)[number]): string {
 
 /**
  * Jive's standard caller. It grants only what the shared pipeline's jobs get, the checkout's `contents: read` and
- * `id-token: write`: the deploy pushes with the package's own deploy token, never the job's.
+ * `id-token: write`: the organization's server publishes the site, judging the deploy job by its ID token.
  */
 const PIPELINE_YML = lines(
   "name: CI/CD Pipeline",
@@ -45,8 +45,8 @@ const PIPELINE_YML = lines(
   "  push:",
   "  workflow_dispatch:",
   "",
-  "# The shared pipeline's jobs get an ID token and the checkout's read, nothing more; Jive's server decides from the",
-  `# ID token what the pipeline may reach. The deploy pushes gh-pages with the ${DEPLOY_TOKEN_SECRET} secret instead.`,
+  "# The shared pipeline's jobs get an ID token and the checkout's read, nothing more. The organization's server decides",
+  "# from the deploy job's ID token that it may publish this repository's site, and its GitHub Pages connector writes gh-pages.",
   "permissions:",
   "  contents: read",
   "  id-token: write",
@@ -91,8 +91,8 @@ function readme(input: ScaffoldInput): string {
     `  \`build\` script with any generator that writes the site into \`jive.${ABSTRACT_KEY}.outputDir\`.`,
     `- \`bun run dev\` keeps \`package.schema.json\` current, so your editor checks the \`jive\` block in package.json.`,
     "- The repository's GitHub Pages source must be the `gh-pages` branch at `/`; the first deploy says so if it is not.",
-    `- The deploy pushes with the repository's \`${DEPLOY_TOKEN_SECRET}\` Actions secret: a fine-grained token limited to`,
-    "  this repository, with Contents read and write and Pages read. Record when it expires here.",
+    "- The deploy needs no secret: the server of the repository's Jive organization publishes the site with its GitHub",
+    "  Pages connector, for this repository's own deploy job on `main` only.",
   );
 }
 
@@ -116,7 +116,7 @@ export function scaffoldFiles(input: ScaffoldInput): ScaffoldFiles {
           deploy: { verb: "Deploy to", branches: { main: ["Production"] }, previews: false, sequentially: true },
           runsOnPullRequests: true,
           runsOn: "ubuntu-latest",
-          requiredSecrets: [DEPLOY_TOKEN_SECRET],
+          requiredSecrets: [],
         },
         [ABSTRACT_KEY]: { buildScript: "build", outputDir: "dist", domain: Option.getOrNull(input.domain) },
       },

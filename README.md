@@ -3,7 +3,8 @@
 A [Jive](https://github.com/jive-sh/jive) abstract for static sites served by [GitHub Pages](https://pages.github.com).
 A site whose `package.json` extends it gets a full CI/CD pipeline with no pipeline code of its own: every push to
 its deploy branch builds the site with whatever generator it uses (Astro, Vite, Bun's HTML bundler, plain files),
-publishes the result to the repository's `gh-pages` branch, and waits until GitHub Pages reports it built.
+has its Jive organization's server publish the result to the repository's `gh-pages` branch, and waits until GitHub
+Pages serves it. The repository keeps no secret: the pipeline holds no credential that can push.
 
 Its CLI is `jive-app-github-pages`, so the target command for a new site is `jive create app github pages`. Today
 the same thing is `jive-app-github-pages create <directory>`.
@@ -46,7 +47,7 @@ the same thing is `jive-app-github-pages create <directory>`.
       "deploy": { "verb": "Deploy to", "branches": { "main": ["Production"] }, "previews": false, "sequentially": true },
       "runsOnPullRequests": true,
       "runsOn": "ubuntu-latest",
-      "requiredSecrets": ["GH_PAGES_DEPLOY_TOKEN"]
+      "requiredSecrets": []
     },
     "app-github-pages": {
       "buildScript": "build",
@@ -69,8 +70,9 @@ span fields:
 
 - `cicd.deploy.previews` is false, and `cicd.deploy.branches` deploys at most one environment from one branch: a
   repository has one GitHub Pages site, so there is nowhere else to deploy to.
-- `cicd.requiredSecrets` includes `GH_PAGES_DEPLOY_TOKEN`, the token the deploy pushes with (see
-  [The deploy token](#the-deploy-token)). The pipeline passes the hooks only the secrets listed.
+- `cicd.requiredSecrets` doesn't list `GH_PAGES_DEPLOY_TOKEN`, the repository secret versions before 0.3.0 pushed
+  with: the deploy job would ask Jive for it and fail, since nothing issues it (see
+  [Who publishes the site](#who-publishes-the-site)).
 - `buildScript` names a script in `package.json`, and not a `jive:cicd:*` hook, which would loop.
 
 `jive-app-github-pages create <directory> [--name <package>] [--domain <hostname>] [--skip-install]` writes a package
@@ -86,70 +88,79 @@ its `.github/workflows/pipeline.yml`.
 | `audit` | Checks the site has `index.html`, `.nojekyll`, and a `CNAME` exactly when `domain` is set, naming it. Replace this script to run the site's own checks as well. |
 | `deploy:plan` | Plans a deploy (`{"deploy":true,"url":…}`) to where the site is served: `https://<domain>/` once the domain answers over https with a valid certificate, `http://<domain>/` before (GitHub Pages issues the certificate only after the domain's DNS points at it), or `https://<owner>.github.io/<repository>/` without a domain. |
 | `upload-artifacts` | Nothing; the pipeline's artifact already carries `outputDir`. |
-| `deploy` | Checks the site again, then publishes it to `gh-pages` as one commit on top of the branch (none when the branch already holds exactly this site), never force-pushed: a deploy that loses a race with another fails and changes nothing. Then it checks the repository's Pages source is `gh-pages` at `/`, and polls every 5 seconds until GitHub reports the build its push started `built` (success) or `errored` (failure, with GitHub's reason), for at most 10 minutes. When the branch already held this site, nothing is pushed: a build of it that is built ends the deploy, one still running is awaited, and otherwise (its build failed, or none ran) the deploy pushes the same site again as a new commit, which starts a new build. |
+| `deploy` | Checks the site again and packs `outputDir` into one gzipped tar of its files. Then it asks Jive's server where the repository's organization's server is, hands that server the archive, and has it publish the site (see [Who publishes the site](#who-publishes-the-site)). It then asks every 5 seconds whether GitHub Pages serves the published commit, until it does (success) or its build failed (failure, with GitHub's reason), for at most 10 minutes. |
 
-## The deploy token
+## Who publishes the site
 
 Jive's shared pipeline gives its jobs an ID token and the checkout's read access (`id-token: write`, `contents:
-read`), and nothing more. The Jive server is to read that ID token to decide what the pipeline may reach, so the
-shared pipeline's permissions are never widened: a wider grant would apply to every package's pipeline at once. Until that
-server can grant the push, a package extending this abstract pushes with its own narrowly scoped token instead of the
-job's `GITHUB_TOKEN`.
+read`), and nothing more, so the job's own `GITHUB_TOKEN` can't push `gh-pages`. A wider grant would apply to every
+package's pipeline at once, so it is never widened. Instead the site is written by the
+[GitHub Pages connector](https://github.com/jive-sh/jive-connector-static-site-host-github-pages) installed in the
+server of the repository's Jive organization. That connector holds the organization's GitHub sign-in sealed and
+gives it to no one, so the deploy job never holds a credential that can push.
 
-That token is the repository's `GH_PAGES_DEPLOY_TOKEN` GitHub Actions secret: a
-[fine-grained personal access token](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens#fine-grained-personal-access-tokens)
-limited to that one repository, with these permissions
-([permissions for fine-grained tokens](https://docs.github.com/en/rest/authentication/permissions-required-for-fine-grained-personal-access-tokens)):
+The deploy job:
 
-| Call | Permission |
-| --- | --- |
-| `git push` to `gh-pages` | Contents: read and write |
-| `GET /repos/{owner}/{repo}/pages` and `.../pages/builds/latest` | Pages: read |
+1. asks GitHub for its ID token for Jive's main server, and reads the organization's server from
+   `organizationBuildPlan:authenticatedUrl`, the same read
+   [jive-abstract-organization](https://github.com/jive-sh/jive-abstract-organization)'s deploy plan makes. The
+   organization is the one named after the repository's GitHub owner, `jive-sh` for `jive-sh/docs`;
+2. asks GitHub for a fresh ID token for the organization's server (audience `jive-organization:<organization>`) and
+   sends it as a bearer to `POST /ci/pages/archive-upload-url` on the organization's Convex HTTP Actions host;
+3. POSTs the gzip archive to the one-time URL without a bearer. The server binds the returned storage ID to the
+   repository that requested the URL;
+4. has the server publish it (`POST /ci/pages/publish`). The connector makes `gh-pages` hold exactly the archive's
+   files in one commit on the head it read, and answers that commit. A site the branch already holds and GitHub has
+   built is answered with its commit; one whose build failed or never ran is committed again, which starts a build;
+5. asks the server whether GitHub Pages serves that commit (`POST /ci/pages/publication`) until it does or fails.
 
-It needs no Pages write, because the deploy never requests a build: it waits for the one its push starts. GitHub
-builds a branch-published site on every push to its source branch, except a push made with the job's `GITHUB_TOKEN`
-("Commits pushed by a GitHub Actions workflow that uses the GITHUB_TOKEN do not trigger a GitHub Pages build",
-[GITHUB_TOKEN](https://docs.github.com/en/actions/concepts/security/github_token)). The Pages API also needs a token
-for a public repository: an unauthenticated `GET /repos/{owner}/{repo}/pages` answers 404.
-
-A repository secret reaches every pull request opened from a branch of the same repository, and not those from forks
-([using secrets](https://docs.github.com/en/actions/how-tos/write-workflows/choose-what-workflows-do/use-secrets#using-secrets-in-a-workflow)).
-So only people who can already push branches to the repository can open a pull request whose build sees it. The
-token is scaffolding with a removal date, its expiry: it goes once the Jive server grants the push from the
-pipeline's ID token. The `pipeline.yml` that `create` writes is Jive's standard caller, granting only `contents:
-read` and `id-token: write`.
+The organization's server decides everything from the ID token's claims, never from what the job sends. It answers
+only a deploy job of Jive's shared pipeline (`jive-sh/jive/.github/workflows/reusable-pipeline.yml@refs/heads/main`),
+on `main`, after a push or a manual run, in one of the organization's repositories. The site it publishes is always
+that repository's own. A pull request's build gets nothing, and so does a job of any other workflow, branch or
+organization. Each answer is either what was asked for or `{"status":"refused","reason":…}`, and the deploy fails
+with that reason.
 
 ## Limitations and open questions
 
-- **Pages must already be set up on the repository.** Creating a Pages site or changing its source needs the
-  repository's Administration permission, which the deploy token does not have, so a repository without Pages, or whose
-  source is not `gh-pages` at `/`, fails its deploy with the settings page to change. The site is published first,
-  so the branch is there to choose. Provisioning it belongs to a GitHub resource connector holding that permission
-  on Jive's server, which does not exist yet.
-- **https is not enforced.** "Enforce HTTPS" is a Pages setting needing the same Administration permission.
+- **Pages must already be set up on the repository.** A deploy job's grant is `publish` on its own site, the
+  narrowest the static-site-host provider declares; creating a Pages site or changing its source takes
+  `administer`. So a repository without Pages, or whose source isn't `gh-pages` at `/`, fails its deploy with the
+  connector's reason and the settings page to change. Whether a deploy job should also get `administer` on its own
+  site, so its deploy provisions Pages, is open.
+- **The organization's server must offer the Pages CI HTTP routes** above and have a GitHub Pages connection.
+  The abstract uses the recorded hosted Convex URL to find these routes, mapping `.convex.cloud` to `.convex.site`.
+  Until it does, the deploy fails at step 2 or 4 with the server's own error.
+- **The abstract looks up the organization named after the repository's GitHub owner.** Jive's main server uses the
+  repository's registration when it exists. For an unregistered repository, it uses the organization bound to the
+  repository's GitHub owner ID. The resolved organization must match the requested name.
+- **https is not enforced.** "Enforce HTTPS" is a Pages setting that needs `administer` as well.
 - **The DNS record is not created.** `domain` makes GitHub Pages serve the site there; the record pointing the
   domain at GitHub Pages is yours to create at your DNS provider.
 - **No previews.** A repository has one Pages site, so a pull request has nowhere of its own to deploy to.
 - **One owner's site.** A repository named `<owner>.github.io` is the owner's own site and is served at its root;
   every other repository is served under `/<repository>/`, so a site without a domain must be built for that base
   path (Astro's `base`, Vite's `base`).
+- **Size.** The connector publishes an archive of at most 20 MiB holding at most 5000 files, none over 8 MiB.
 
 ## How it is tested
 
 This repository is a library: its own pipeline publishes it to npm and never deploys a site. `bun run
-jive:cicd:audit` runs `tsc` and every test. Nothing in them reaches GitHub:
+jive:cicd:audit` runs `tsc` and every test. Nothing in them reaches GitHub or any Jive server:
 
-- Unit tests (`src/**/*.test.ts`) cover the manifest's rules, the site URLs, the scaffold (its `package.json`
-  passes every rule), the deploy's sequence against fake modules and a test clock (an already built commit, a
-  build still running, a rerun after a failed build pushing the site again, a failing build, a push that starts no
-  build, a timeout, a repository without Pages or with another source), the Pages API client
-  against GitHub responses recorded from jive-sh/docs (`src/internal/modules/pages-api/recorded/`), and the
-  publishing branch with real git against a bare repository on disk: the first commit, an unchanged site, a new
-  commit of an unchanged site, removed files, a race with another deploy, and that the token travels only in the
-  environment, never in arguments.
-- `test/hooks.test.ts` runs `get-config`, `build`, `audit`, `deploy:plan`, `upload-artifacts` and `deploy`'s token
+- Unit tests (`src/**/*.test.ts`) cover:
+  - the manifest's rules, the site URLs, and the scaffold, whose `package.json` passes every rule and needs no secret;
+  - the site's archive of a real folder, unpacked again with the strict tar decoder the connector uses;
+  - the deploy's sequence against fake modules and a test clock: served at once, served after building, a failed
+    build, a timeout, no server for the organization, and a refused publish;
+  - the organization directory against fake modules: which of Jive's functions it reads, with which audience;
+  - publishing over real HTTP against a local stand-in for GitHub's ID token endpoint
+    and an organization's server. These tests check which token goes to which address, that the upload carries
+    none, and that the job's request token reaches only GitHub. They also check each refusal and an answer outside
+    the contract.
+- `test/hooks.test.ts` runs `get-config`, `build`, `audit`, `deploy:plan`, `upload-artifacts` and `deploy`'s ID token
   check through the CLI from source against the fixture site in `test/fixture`, and `create` followed by the new
   package's own build and audit.
 
-What only a consumer's pipeline can test, against its real repository: that GitHub accepts the deploy token for the
-push and the Pages reads with the permissions above, that its push starts a build, and how long a real build takes.
+What only a consumer's pipeline can test: that the organization's server accepts its deploy job and refuses the rest,
+that its connector publishes and GitHub Pages builds the commit, and how long a real build takes.

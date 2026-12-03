@@ -5,7 +5,7 @@
 export {
   ABSTRACT_KEY,
   AppGithubPagesSchema,
-  DEPLOY_TOKEN_SECRET,
+  RETIRED_DEPLOY_TOKEN_SECRET,
   JivePackageConfig,
   PackageJsonSchema,
   crossFieldErrors,

@@ -4,8 +4,9 @@ import { join, resolve } from "node:path";
 
 /**
  * The hooks as the pipeline runs them: `bun run <hook>` in the fixture site (test/fixture), whose scripts run this
- * abstract's CLI from source. `deploy` is left out: it pushes to GitHub, which only a consumer's pipeline does
- * (its logic is tested against fakes and real git in src/internal/modules).
+ * abstract's CLI from source. `deploy` runs only as far as its ID token check: past it, it asks the organization's
+ * server to publish, which only a consumer's pipeline does (its logic is tested against fakes and a stand-in server in
+ * src/internal/modules).
  */
 
 const fixture = resolve(import.meta.dir, "fixture");
@@ -40,7 +41,7 @@ describe("hooks", () => {
     expect(exitCode).toBe(0);
     const config = JSON.parse(stdout);
     expect(config["app-github-pages"]).toEqual({ buildScript: "build", outputDir: "dist", domain: null });
-    expect(config.cicd.requiredSecrets).toEqual(["GH_PAGES_DEPLOY_TOKEN"]);
+    expect(config.cicd.requiredSecrets).toEqual([]);
   });
 
   test("build runs the build script and adds .nojekyll, without a CNAME when domain is null", async () => {
@@ -86,10 +87,10 @@ describe("hooks", () => {
     expect((await hook("jive:cicd:upload-artifacts", { JIVE_PIPELINE_CONTEXT: JSON.stringify(context) })).exitCode).toBe(0);
   });
 
-  test("deploy refuses to run without the deploy token", async () => {
-    const { exitCode, stderr } = await hook("jive:cicd:deploy", { GH_PAGES_DEPLOY_TOKEN: "", JIVE_DEPLOY_ENVIRONMENT: "Production", JIVE_PIPELINE_CONTEXT: JSON.stringify(context) });
+  test("deploy refuses to run outside a job that may ask GitHub for its ID token", async () => {
+    const { exitCode, stderr } = await hook("jive:cicd:deploy", { ACTIONS_ID_TOKEN_REQUEST_URL: "", ACTIONS_ID_TOKEN_REQUEST_TOKEN: "", JIVE_DEPLOY_ENVIRONMENT: "Production", JIVE_PIPELINE_CONTEXT: JSON.stringify(context) });
     expect(exitCode).toBe(1);
-    expect(stderr).toContain("GH_PAGES_DEPLOY_TOKEN is not set");
+    expect(stderr).toContain("ACTIONS_ID_TOKEN_REQUEST_URL and ACTIONS_ID_TOKEN_REQUEST_TOKEN are not set");
   });
 });
 

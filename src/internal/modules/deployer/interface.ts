@@ -1,20 +1,20 @@
-import type { Redacted } from "effect";
 import type { EffectGen } from "effective-modules";
 import type { PipelineContext } from "jive-abstract-library";
+import type { IdTokenRequest } from "../github-actions-id-token/interface";
 
 export interface DeployInput {
   readonly environment: string;
   readonly context: PipelineContext;
-  /** The deploy token, allowed to push the publishing branch and to read the repository's Pages site and builds. */
-  readonly token: Redacted.Redacted<string>;
+  /** How the deploy job asks GitHub for its ID token, with which the organization's server knows which site is its own. */
+  readonly idTokenRequest: IdTokenRequest;
 }
 
 export interface IDeployer {
   /**
-   * Publishes the built site to the repository's publishing branch and waits for the GitHub Pages build its push
-   * starts, failing unless GitHub reports the published commit built. Checks first that the site is built and that
-   * `environment` is the one the package deploys, and after publishing that the repository's Pages source is that
-   * branch, so a site GitHub would never serve fails the deploy instead of passing it.
+   * Has the repository's organization publish the built site to the repository's publishing branch, through the
+   * organization's own server and its GitHub Pages connector, then waits until GitHub Pages serves the commit,
+   * failing unless it does. Checks first that the site is built and that `environment` is the one the package
+   * deploys.
    */
   deploy(input: DeployInput): EffectGen<void, string>;
 }

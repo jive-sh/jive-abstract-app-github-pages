@@ -27,9 +27,7 @@
       },
       "runsOnPullRequests": true,
       "runsOn": "ubuntu-latest",
-      "requiredSecrets": [
-        "GH_PAGES_DEPLOY_TOKEN"
-      ]
+      "requiredSecrets": []
     },
     "app-github-pages": {
       "buildScript": "build",

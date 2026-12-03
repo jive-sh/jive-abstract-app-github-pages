@@ -19,4 +19,11 @@ test("the scaffolded pipeline is the standard caller, granting only the ID token
   const pipeline = scaffoldFiles({ packageName: "@acme/docs", domain: Option.none(), abstractVersion: "0.1.0" })[".github/workflows/pipeline.yml"]!;
   expect(pipeline).toContain("permissions:\n  contents: read\n  id-token: write\n");
   expect(pipeline).toContain("uses: jive-sh/jive/.github/workflows/reusable-pipeline.yml@main");
+  expect(pipeline.match(/: write$/gm)).toEqual([": write"]);
+});
+
+test("a scaffolded package needs no secret: the organization's server publishes the site", () => {
+  const files = scaffoldFiles({ packageName: "@acme/docs", domain: Option.none(), abstractVersion: "0.1.0" });
+  expect(JSON.parse(files["package.json"]!).jive.cicd.requiredSecrets).toEqual([]);
+  expect(files["README.md"]).not.toContain("GH_PAGES_DEPLOY_TOKEN");
 });

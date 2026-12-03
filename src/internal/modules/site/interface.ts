@@ -11,4 +11,9 @@ export interface ISite {
   build(config: AppGithubPagesConfig): EffectGen<void, string>;
   /** Checks `outputDir` holds a site the build finished: `index.html`, `.nojekyll`, and a CNAME file exactly when `domain` is set, naming it. */
   check(config: AppGithubPagesConfig): EffectGen<void, string>;
+  /**
+   * The site as one gzipped tar whose root is `outputDir`, holding its files in path order and nothing else: a
+   * symbolic link or anything else that isn't a file or a folder fails, since the connector publishes only files.
+   */
+  archive(config: AppGithubPagesConfig): EffectGen<Uint8Array, string>;
 }
