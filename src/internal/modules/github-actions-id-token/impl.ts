@@ -1,4 +1,4 @@
-import { Effect, Redacted, Schema, SchemaIssue, pipe } from "effect";
+import { Effect, Redacted, Schema, SchemaIssue, flow, pipe } from "effect";
 import { HttpClient, HttpClientRequest } from "effect/http";
 import { implementing, type EffectGen } from "effective-modules";
 import { appGithubPagesModules } from "../index";
@@ -27,10 +27,13 @@ export class GithubActionsIdTokenImpl extends implementing(appGithubPagesModules
       Effect.mapError((e) => `Cannot ask GitHub for the job's ID token for ${audience}: ${e.message}`),
     );
     if (response.status !== 200) return yield* Effect.fail(`GitHub refused the job's ID token for ${audience} with HTTP ${response.status}`);
-    const body = yield* pipe(response.json, Effect.mapError(() => `GitHub answered the ID token request for ${audience} with a body that is not JSON`));
     const answer = yield* pipe(
-      Schema.decodeUnknownEffect(IdTokenAnswer)(body),
-      Effect.mapError((e) => `GitHub's ID token answer for ${audience} is not {"value": <token>}: ${formatSchemaError(e.issue)}`),
+      response.json,
+      Effect.mapError(() => `GitHub answered the ID token request for ${audience} with a body that is not JSON`),
+      Effect.flatMap(flow(
+        Schema.decodeUnknownEffect(IdTokenAnswer),
+        Effect.mapError((e) => `GitHub's ID token answer for ${audience} is not {"value": <token>}: ${formatSchemaError(e.issue)}`),
+      )),
     );
     return Redacted.make(answer.value);
   }

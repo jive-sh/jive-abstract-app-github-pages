@@ -1,4 +1,4 @@
-import { Effect, Redacted, Schema, pipe } from "effect";
+import { Effect, Redacted, Schema, flow, pipe } from "effect";
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
 import { implementing, type EffectGen } from "effective-modules";
 import { appGithubPagesModules } from "../index";
@@ -92,18 +92,20 @@ export class OrganizationSitesImpl extends implementing(appGithubPagesModules.Or
       Effect.mapError(() => `Cannot reach ${what}`),
     );
     if (response.status !== 200) {
-      const reason = [400, 401, 403].includes(response.status)
-        ? yield* response.json.pipe(
-          Effect.flatMap(Schema.decodeUnknownEffect(Refused)),
-          Effect.map((refused) => `: ${refused.reason}`),
-          Effect.orElseSucceed(() => ""),
-        )
-        : "";
-      return yield* Effect.fail(`${what} answered HTTP ${response.status}${reason}`);
+      const rejection = `${what} answered HTTP ${response.status}`;
+      // The statuses the server's CI gate refuses a job with, saying why in the body.
+      if (![400, 401, 403].includes(response.status)) return yield* Effect.fail(rejection);
+      const { reason } = yield* pipe(
+        response.json,
+        Effect.mapError(() => `${rejection} with a body that is not JSON`),
+        Effect.flatMap(flow(Schema.decodeUnknownEffect(Refused), Effect.mapError(() => `${rejection} in a shape this abstract doesn't read`))),
+      );
+      return yield* Effect.fail(`${rejection}: ${reason}`);
     }
-    const body = yield* response.json.pipe(Effect.mapError(() => `${what} answered a body that is not JSON`));
-    return yield* Schema.decodeUnknownEffect(answer)(body).pipe(
-      Effect.mapError(() => `${what} answered in a shape this abstract doesn't read`),
+    return yield* pipe(
+      response.json,
+      Effect.mapError(() => `${what} answered a body that is not JSON`),
+      Effect.flatMap(flow(Schema.decodeUnknownEffect(answer), Effect.mapError(() => `${what} answered in a shape this abstract doesn't read`))),
     );
   }
 
@@ -120,10 +122,10 @@ export class OrganizationSitesImpl extends implementing(appGithubPagesModules.Or
     if (response.status !== 200) {
       return yield* Effect.fail(`Uploading ${what} answered HTTP ${response.status}`);
     }
-    const body = yield* pipe(response.json, Effect.mapError(() => `Uploading ${what} answered a body that is not JSON`));
     const uploaded = yield* pipe(
-      Schema.decodeUnknownEffect(UploadedFile)(body),
-      Effect.mapError(() => `Uploading ${what} answered no storage id`),
+      response.json,
+      Effect.mapError(() => `Uploading ${what} answered a body that is not JSON`),
+      Effect.flatMap(flow(Schema.decodeUnknownEffect(UploadedFile), Effect.mapError(() => `Uploading ${what} answered no storage id`))),
     );
     return uploaded.storageId;
   }

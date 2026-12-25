@@ -51,12 +51,13 @@ export class SiteImpl extends implementing(appGithubPagesModules.Site).uses(OSPl
     }
     const cname = join(config.outputDir, SITE_FILES.customDomain);
     const existing = yield* this.readIfExists(cname);
-    if (Option.isSome(config.domain) && Option.getOrUndefined(existing)?.trim() !== config.domain.value) {
-      problems.push(Option.isSome(existing)
-        ? `${cname} names "${existing.value.trim()}", not jive.${ABSTRACT_KEY}.domain "${config.domain.value}"`
-        : `${cname} is missing, so GitHub Pages would not serve the site at ${config.domain.value}`);
-    }
-    if (Option.isNone(config.domain) && Option.isSome(existing)) {
+    if (Option.isSome(config.domain)) {
+      if (Option.isNone(existing)) {
+        problems.push(`${cname} is missing, so GitHub Pages would not serve the site at ${config.domain.value}`);
+      } else if (existing.value.trim() !== config.domain.value) {
+        problems.push(`${cname} names "${existing.value.trim()}", not jive.${ABSTRACT_KEY}.domain "${config.domain.value}"`);
+      }
+    } else if (Option.isSome(existing)) {
       problems.push(`${cname} names "${existing.value.trim()}", but jive.${ABSTRACT_KEY}.domain is null`);
     }
     if (problems.length > 0) {

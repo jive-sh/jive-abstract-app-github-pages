@@ -1,4 +1,4 @@
-import { Effect, Option, pipe } from "effect";
+import { Array as Arr, Effect, Option, pipe } from "effect";
 import { effunct } from "effective-modules";
 import { Cli } from "jive-abstract-library";
 import { basename, resolve } from "node:path";
@@ -17,11 +17,11 @@ export const create = Cli.command({
     "skip-install": Cli.flag.boolean({ description: "only write the files; skip bun install" }),
   },
   *run({ flags, args }) {
-    const directoryArg = args[0];
-    if (directoryArg === undefined || args.length > 1) {
+    const maybeDirectory = Arr.head(args);
+    if (Option.isNone(maybeDirectory) || args.length > 1) {
       return yield* Effect.andThen(Effect.logError(USAGE), Effect.fail(new Cli.CliError({ message: USAGE, exitCode: 2 })));
     }
-    const directory = resolve(directoryArg);
+    const directory = resolve(maybeDirectory.value);
     const scaffold = { packageName: Option.getOrElse(flags.name, () => basename(directory)), domain: flags.domain, abstractVersion: version };
     yield* pipe(
       effunct(function* () {

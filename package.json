@@ -2,7 +2,7 @@
   "$schema": "./package.schema.json",
   "license": "MIT",
   "name": "jive-abstract-app-github-pages",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Jive abstract for static sites served by GitHub Pages: builds the site, then has its Jive organization's server publish it to the repository's gh-pages branch, with its custom domain, and waits until GitHub Pages serves it",
   "type": "module",
   "peerDependencies": {

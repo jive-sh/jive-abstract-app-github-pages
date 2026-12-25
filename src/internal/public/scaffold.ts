@@ -1,7 +1,7 @@
-import { Option } from "effect";
+import { Formatter, Option, Schema } from "effect";
 import { REQUIRED_SCRIPTS } from "jive-abstract-library";
 import { ABSTRACT_PACKAGE_NAME, CLI_CMD_NAME } from "../common/constants";
-import { ABSTRACT_KEY } from "./manifest";
+import { ABSTRACT_KEY, AppGithubPagesSchema } from "./manifest";
 
 /** What a new package is scaffolded from. */
 export interface ScaffoldInput {
@@ -17,12 +17,18 @@ export interface ScaffoldInput {
 export type ScaffoldFiles = Readonly<Record<string, string>>;
 
 function json(value: unknown): string {
-  return `${JSON.stringify(value, null, 2)}\n`;
+  return `${Formatter.formatJson(value, { space: 2 })}\n`;
 }
 
 function lines(...text: ReadonlyArray<string>): string {
   return `${text.join("\n")}\n`;
 }
+
+/**
+ * The site block as package.json holds it. A domain is written as it was given: every hook checks it and says what is
+ * wrong with it, so the scaffold doesn't check it as well.
+ */
+const encodeSite = Schema.encodeSync(AppGithubPagesSchema, { disableChecks: true });
 
 /** The hook each `jive:cicd:*` script runs: the script's name after the prefix, with `deploy:plan` as `deploy-plan`. */
 function hookCommand(script: (typeof REQUIRED_SCRIPTS)[number]): string {
@@ -118,7 +124,7 @@ export function scaffoldFiles(input: ScaffoldInput): ScaffoldFiles {
           runsOn: "ubuntu-latest",
           requiredSecrets: [],
         },
-        [ABSTRACT_KEY]: { buildScript: "build", outputDir: "dist", domain: Option.getOrNull(input.domain) },
+        [ABSTRACT_KEY]: encodeSite({ buildScript: "build", outputDir: "dist", domain: input.domain }),
       },
     }),
     ".gitignore": GITIGNORE,

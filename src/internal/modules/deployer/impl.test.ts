@@ -1,5 +1,5 @@
 import { describe, expect, test as buntest } from "bun:test";
-import { Duration, Effect, Fiber, Layer, Redacted, Schema, pipe } from "effect";
+import { Array as Arr, Duration, Effect, Fiber, Layer, Redacted, Result, Schema, pipe } from "effect";
 import { TestClock } from "effect/testing";
 import { effunct, type EffectGen } from "effective-modules";
 import type { PipelineContext } from "jive-abstract-library";
@@ -19,11 +19,11 @@ import { BUILD_POLL_INTERVAL, BUILD_TIMEOUT, DeployerImpl } from "./impl";
  * server, and how each answer ends the deploy. The clock is a test clock, so waiting for a build takes no time.
  */
 
-function test(name: string, body: () => EffectGen<void, any, never>) {
+function test(name: string, body: () => EffectGen<void, unknown, never>) {
   buntest(name, async () => { await Effect.runPromise(effunct(body)()); });
 }
 
-const packageJson: PackageJson = Schema.decodeUnknownSync(PackageJsonSchema)({
+const packageJson = Effect.orDie(Schema.decodeUnknownEffect(PackageJsonSchema)({
   $schema: "./package.schema.json",
   name: "@jive-sh/docs",
   version: "0.1.0",
@@ -41,7 +41,7 @@ const packageJson: PackageJson = Schema.decodeUnknownSync(PackageJsonSchema)({
     },
     "app-github-pages": { buildScript: "build", outputDir: "dist", domain: "docs.jive.sh" },
   },
-});
+}));
 
 const context: PipelineContext = {
   provider: "Github",
@@ -57,51 +57,60 @@ const PUBLISHED = "c0ffee0000000000000000000000000000000000";
 const SERVER: OrganizationServer = { organization: "jive-sh", url: "https://jive-sh-org.convex.cloud" };
 
 interface Scenario {
-  readonly environment?: string;
-  readonly directory?: { readonly refusal: string };
-  readonly publish?: { readonly refusal: string };
+  readonly environment: string;
+  /** What Jive's directory answers, or why it refuses. */
+  readonly serverOf: Result.Result<OrganizationServer, string>;
+  /** The commit the organization's server publishes, or why it refuses. */
+  readonly publish: Result.Result<string, string>;
   /** What each call to publication answers, in order; the last answer repeats. */
-  readonly publications: ReadonlyArray<SitePublication>;
+  readonly publications: Arr.NonEmptyReadonlyArray<SitePublication>;
 }
+
+/** A deploy nothing refuses, which each test changes in the one way it is about. */
+const SERVED_AT_ONCE: Scenario = {
+  environment: "Production",
+  serverOf: Result.succeed(SERVER),
+  publish: Result.succeed(PUBLISHED),
+  publications: [{ status: "served" }],
+};
 
 interface Call {
   readonly method: string;
-  readonly input?: unknown;
+  readonly input: object;
 }
 
 function deployWith(scenario: Scenario) {
   const calls: Array<Call> = [];
-  let publicationIndex = 0;
+  const record = (method: string, input: object) => Effect.sync(() => { calls.push({ method, input }); });
+  let publications = scenario.publications;
   const layers = Layer.mergeAll(
-    PackageImpl.mockLayer({ *load(): EffectGen<PackageJson, string> { return packageJson; } }),
+    PackageImpl.mockLayer({ *load(): EffectGen<PackageJson, string> { return yield* packageJson; } }),
     SiteImpl.mockLayer({
-      *check() { calls.push({ method: "checkSite" }); },
-      *archive() { calls.push({ method: "archive" }); return ARCHIVE; },
+      *check() { yield* record("checkSite", {}); },
+      *archive() { yield* record("archive", {}); return ARCHIVE; },
     }),
     OrganizationDirectoryImpl.mockLayer({
       *serverOf(input: { readonly organization: string; readonly idTokenRequest: IdTokenRequest }): EffectGen<OrganizationServer, string> {
-        calls.push({ method: "serverOf", input: { organization: input.organization, idTokenRequest: input.idTokenRequest === idTokenRequest } });
-        if (scenario.directory !== undefined) return yield* Effect.fail(scenario.directory.refusal);
-        return SERVER;
+        yield* record("serverOf", { organization: input.organization, idTokenRequest: input.idTokenRequest === idTokenRequest });
+        return yield* Effect.fromResult(scenario.serverOf);
       },
     }),
     OrganizationSitesImpl.mockLayer({
       *publish(input: { readonly server: OrganizationServer; readonly idTokenRequest: IdTokenRequest; readonly archive: Uint8Array; readonly message: string }): EffectGen<string, string> {
-        calls.push({ method: "publish", input: { server: input.server, archive: input.archive === ARCHIVE, message: input.message, idTokenRequest: input.idTokenRequest === idTokenRequest } });
-        if (scenario.publish !== undefined) return yield* Effect.fail(scenario.publish.refusal);
-        return PUBLISHED;
+        yield* record("publish", { server: input.server, archive: input.archive === ARCHIVE, message: input.message, idTokenRequest: input.idTokenRequest === idTokenRequest });
+        return yield* Effect.fromResult(scenario.publish);
       },
       *publication(input: { readonly server: OrganizationServer; readonly idTokenRequest: IdTokenRequest; readonly revision: string }): EffectGen<SitePublication, string> {
-        calls.push({ method: "publication", input: { revision: input.revision } });
-        const answer = scenario.publications[Math.min(publicationIndex, scenario.publications.length - 1)]!;
-        publicationIndex += 1;
+        yield* record("publication", { revision: input.revision });
+        const [answer, ...later] = publications;
+        if (Arr.isReadonlyArrayNonEmpty(later)) publications = later;
         return answer;
       },
     }),
   );
   const deploy = pipe(
     Effect.result(effunct(function* (): EffectGen<void, string, AppGithubPagesModules.Deployer> {
-      yield* (yield* appGithubPagesModules.Deployer).deploy({ environment: scenario.environment ?? "Production", context, idTokenRequest });
+      yield* (yield* appGithubPagesModules.Deployer).deploy({ environment: scenario.environment, context, idTokenRequest });
     })()),
     Effect.provide(pipe(DeployerImpl.Layer, Layer.provide(layers))),
   );
@@ -122,50 +131,58 @@ const methods = (calls: ReadonlyArray<Call>) => calls.map(({ method }) => method
 
 describe("deploy", () => {
   test("has the repository owner's organization publish the archived site, then waits until GitHub Pages serves the commit", function* () {
-    const { result, calls } = yield* deployWith({ publications: [{ status: "building" }, { status: "building" }, { status: "served" }] });
+    const { result, calls } = yield* deployWith({ ...SERVED_AT_ONCE, publications: [{ status: "building" }, { status: "building" }, { status: "served" }] });
     expect(result._tag).toBe("Success");
-    expect(methods(calls)).toEqual(["checkSite", "archive", "serverOf", "publish", "publication", "publication", "publication"]);
-    expect(calls[2]!.input).toEqual({ organization: "jive-sh", idTokenRequest: true });
-    expect(calls[3]!.input).toEqual({
-      server: SERVER,
-      archive: true,
-      message: "Deploy jive-sh/docs@1a2b3c4d5e6f708192a3b4c5d6e7f80912345678 to Production",
-      idTokenRequest: true,
-    });
-    expect(calls.slice(4).map(({ input }) => input)).toEqual([{ revision: PUBLISHED }, { revision: PUBLISHED }, { revision: PUBLISHED }]);
+    expect(calls).toEqual([
+      { method: "checkSite", input: {} },
+      { method: "archive", input: {} },
+      { method: "serverOf", input: { organization: "jive-sh", idTokenRequest: true } },
+      {
+        method: "publish",
+        input: {
+          server: SERVER,
+          archive: true,
+          message: "Deploy jive-sh/docs@1a2b3c4d5e6f708192a3b4c5d6e7f80912345678 to Production",
+          idTokenRequest: true,
+        },
+      },
+      { method: "publication", input: { revision: PUBLISHED } },
+      { method: "publication", input: { revision: PUBLISHED } },
+      { method: "publication", input: { revision: PUBLISHED } },
+    ]);
   });
 
   test("waits for nothing more once the published commit is served", function* () {
-    const { result, calls } = yield* deployWith({ publications: [{ status: "served" }] });
+    const { result, calls } = yield* deployWith(SERVED_AT_ONCE);
     expect(result._tag).toBe("Success");
     expect(methods(calls)).toEqual(["checkSite", "archive", "serverOf", "publish", "publication"]);
   });
 
   test("fails with GitHub's reason when the build fails", function* () {
-    const { result } = yield* deployWith({ publications: [{ status: "building" }, { status: "failed", reason: "Page build failed." }] });
+    const { result } = yield* deployWith({ ...SERVED_AT_ONCE, publications: [{ status: "building" }, { status: "failed", reason: "Page build failed." }] });
     expect(result).toEqual(expect.objectContaining({ _tag: "Failure", failure: `GitHub Pages could not build ${PUBLISHED}: Page build failed.` }));
   });
 
   test("fails after the timeout when the build never finishes", function* () {
-    const { result, calls } = yield* deployWith({ publications: [{ status: "building" }] });
+    const { result, calls } = yield* deployWith({ ...SERVED_AT_ONCE, publications: [{ status: "building" }] });
     expect(result).toEqual(expect.objectContaining({ _tag: "Failure", failure: `GitHub Pages had not finished building ${PUBLISHED} after 10m` }));
     expect(methods(calls).filter((method) => method === "publication").length).toBe(Duration.toMillis(BUILD_TIMEOUT) / Duration.toMillis(BUILD_POLL_INTERVAL) + 1);
   });
 
   test("publishes nothing when Jive answers no server for the organization", function* () {
-    const { result, calls } = yield* deployWith({ directory: { refusal: "Jive answers no server of the organization jive-sh to this job" }, publications: [{ status: "served" }] });
+    const { result, calls } = yield* deployWith({ ...SERVED_AT_ONCE, serverOf: Result.fail("Jive answers no server of the organization jive-sh to this job") });
     expect(result).toEqual(expect.objectContaining({ _tag: "Failure", failure: "Jive answers no server of the organization jive-sh to this job" }));
     expect(methods(calls)).toEqual(["checkSite", "archive", "serverOf"]);
   });
 
   test("asks nothing more when the organization's server refuses the publish", function* () {
-    const { result, calls } = yield* deployWith({ publish: { refusal: "jive-sh's server refused publishing the site: a pull_request run may not publish" }, publications: [{ status: "served" }] });
+    const { result, calls } = yield* deployWith({ ...SERVED_AT_ONCE, publish: Result.fail("jive-sh's server refused publishing the site: a pull_request run may not publish") });
     expect(result).toEqual(expect.objectContaining({ _tag: "Failure", failure: "jive-sh's server refused publishing the site: a pull_request run may not publish" }));
     expect(methods(calls)).toEqual(["checkSite", "archive", "serverOf", "publish"]);
   });
 
   test("refuses an environment the package does not deploy, before touching anything", function* () {
-    const { result, calls } = yield* deployWith({ environment: "Staging", publications: [{ status: "served" }] });
+    const { result, calls } = yield* deployWith({ ...SERVED_AT_ONCE, environment: "Staging" });
     expect(result).toEqual(expect.objectContaining({ _tag: "Failure", failure: '"Staging" is not the environment this package deploys its site to ("Production")' }));
     expect(calls).toEqual([]);
   });

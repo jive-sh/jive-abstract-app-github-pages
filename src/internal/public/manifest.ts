@@ -29,13 +29,13 @@ const Hostname = Schema.NonEmptyString.check(
   Schema.isPattern(/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/),
 );
 
-/** Why a folder cannot be the site, or nothing when it can. */
-function outputDirProblem(path: string): string | undefined {
-  if (path.startsWith("/") || /^[A-Za-z]:/.test(path)) return `"${path}" must be relative to the package`;
+/** Why a folder cannot be the site; none when it can. */
+function outputDirProblem(path: string): Option.Option<string> {
+  if (path.startsWith("/") || /^[A-Za-z]:/.test(path)) return Option.some(`"${path}" must be relative to the package`);
   const segments = path.split(/[\\/]/).filter((segment) => segment !== "" && segment !== ".");
-  if (segments.length === 0) return `"${path}" is the package itself, which would publish its source and node_modules`;
-  if (segments.includes("..")) return `"${path}" must stay inside the package`;
-  return undefined;
+  if (segments.length === 0) return Option.some(`"${path}" is the package itself, which would publish its source and node_modules`);
+  if (segments.includes("..")) return Option.some(`"${path}" must stay inside the package`);
+  return Option.none();
 }
 
 /**
@@ -53,7 +53,7 @@ export const AppGithubPagesSchema = Schema.Struct({
   }),
   outputDir: Schema.NonEmptyString
     .annotate({ description: 'The folder, relative to the package, that buildScript writes the site into, e.g. "dist". Its contents are what GitHub Pages serves.' })
-    .check(Schema.makeFilter(outputDirProblem)),
+    .check(Schema.makeFilter((path) => Option.getOrElse(outputDirProblem(path), () => true))),
   domain: Domain,
 });
 export type AppGithubPagesConfig = Schema.Schema.Type<typeof AppGithubPagesSchema>;
@@ -103,7 +103,7 @@ export function crossFieldErrors(packageJson: Pick<PackageJson, "scripts" | "jiv
   if (targets.length > 1) {
     errors.push(`cicd.deploy.branches must deploy at most one environment from one branch, since a repository has one GitHub Pages site; it deploys ${targets.map(({ branch, environment }) => `"${environment}" from "${branch}"`).join(", ")}`);
   }
-  if ((cicd.requiredSecrets ?? []).includes(RETIRED_DEPLOY_TOKEN_SECRET)) {
+  if (Option.exists(Option.fromUndefinedOr(cicd.requiredSecrets), (secrets) => secrets.includes(RETIRED_DEPLOY_TOKEN_SECRET))) {
     errors.push(`cicd.requiredSecrets must not list "${RETIRED_DEPLOY_TOKEN_SECRET}": the organization's server publishes the site with its GitHub Pages connector, so the deploy needs no token, and the deploy job would fail asking Jive for one; remove it, and the repository's secret of that name`);
   }
   if (buildScript.startsWith(HOOK_SCRIPT_PREFIX)) {

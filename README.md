@@ -119,7 +119,8 @@ only a deploy job of Jive's shared pipeline (`jive-sh/jive/.github/workflows/reu
 on `main`, after a push or a manual run, in one of the organization's repositories. The site it publishes is always
 that repository's own. A pull request's build gets nothing, and so does a job of any other workflow, branch or
 organization. Each answer is either what was asked for or `{"status":"refused","reason":…}`, and the deploy fails
-with that reason.
+with that reason. When an HTTP 400, 401 or 403 comes without a reason the abstract can read, the deploy's error says
+so: the body is not JSON, or it is JSON in another shape.
 
 ## Limitations and open questions
 
@@ -156,8 +157,9 @@ jive:cicd:audit` runs `tsc` and every test. Nothing in them reaches GitHub or an
   - the organization directory against fake modules: which of Jive's functions it reads, with which audience;
   - publishing over real HTTP against a local stand-in for GitHub's ID token endpoint
     and an organization's server. These tests check which token goes to which address, that the upload carries
-    none, and that the job's request token reaches only GitHub. They also check each refusal and an answer outside
-    the contract.
+    none, and that the job's request token reaches only GitHub. They also check each refusal, a refusal whose reason
+    can't be read, and answers outside the contract;
+  - the audit's check of the `CNAME` file against `domain`.
 - `test/hooks.test.ts` runs `get-config`, `build`, `audit`, `deploy:plan`, `upload-artifacts` and `deploy`'s ID token
   check through the CLI from source against the fixture site in `test/fixture`, and `create` followed by the new
   package's own build and audit.

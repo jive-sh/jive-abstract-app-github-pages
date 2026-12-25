@@ -15,26 +15,27 @@ import type { OrganizationServer } from "./interface";
  * a token for which audience, and what each answer means.
  */
 
-function test(name: string, body: () => EffectGen<void, any, never>) {
+function test(name: string, body: () => EffectGen<void, unknown, never>) {
   buntest(name, async () => { await Effect.runPromise(effunct(body)()); });
 }
 
 const idTokenRequest: IdTokenRequest = { url: "https://token.example/request", token: Redacted.make("request-token") };
 
-function serverOf(answer: unknown) {
+/** `answer` is the JSON Jive's function answers with, as it arrives. */
+function serverOf(answer: string) {
   const calls: Array<{ readonly deploymentUrl: string; readonly kind: string; readonly path: string; readonly args: unknown; readonly bearer: string }> = [];
   const audiences: Array<string> = [];
   const layers = Layer.mergeAll(
     GithubActionsIdTokenImpl.mockLayer({
       *issue(input: { readonly request: IdTokenRequest; readonly audience: string }): EffectGen<Redacted.Redacted<string>, string> {
-        audiences.push(input.audience);
+        yield* Effect.sync(() => { audiences.push(input.audience); });
         return Redacted.make(`id-token-for ${input.audience}`);
       },
     }),
     ConvexFunctionsImpl.mockLayer({
       *call<S extends Schema.Top & { readonly DecodingServices: never }>(input: ConvexFunctionCall<S>): EffectGen<S["Type"], string> {
         calls.push({ deploymentUrl: input.deploymentUrl, kind: input.kind, path: input.path, args: input.args, bearer: Redacted.value(input.bearer) });
-        return yield* pipe(Schema.decodeUnknownEffect(input.answer)(answer), Effect.mapError(() => "outside the contract"));
+        return yield* pipe(Schema.decodeUnknownEffect(Schema.fromJsonString(input.answer))(answer), Effect.mapError(() => "outside the contract"));
       },
     }),
   );
@@ -49,7 +50,7 @@ function serverOf(answer: unknown) {
 
 describe("serverOf", () => {
   test("reads the organization's recorded server from Jive's main server, with an ID token for Jive's audience", function* () {
-    const { result, calls, audiences } = yield* serverOf("https://jive-sh-org.convex.cloud");
+    const { result, calls, audiences } = yield* serverOf('"https://jive-sh-org.convex.cloud"');
     expect(result).toEqual(expect.objectContaining({ _tag: "Success", success: { organization: "jive-sh", url: "https://jive-sh-org.convex.cloud" } }));
     expect(audiences).toEqual([MAIN_SERVER_AUDIENCE]);
     expect(calls).toEqual([{
@@ -62,8 +63,12 @@ describe("serverOf", () => {
   });
 
   test("fails, saying which jobs Jive answers, when it answers no server", function* () {
-    const { result } = yield* serverOf(null);
-    expect(result._tag).toBe("Failure");
-    expect(result._tag === "Failure" ? result.failure : "").toContain("Jive answers no server of the organization jive-sh to this job");
+    const { result } = yield* serverOf("null");
+    expect(result).toEqual(expect.objectContaining({ _tag: "Failure", failure: expect.stringContaining("Jive answers no server of the organization jive-sh to this job") }));
+  });
+
+  test("fails on an answer outside the contract, which is not the same as no server", function* () {
+    const { result } = yield* serverOf('""');
+    expect(result).toEqual(expect.objectContaining({ _tag: "Failure", failure: "outside the contract" }));
   });
 });

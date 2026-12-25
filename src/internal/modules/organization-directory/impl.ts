@@ -1,6 +1,6 @@
 import { api, convexUrl } from "@jive-sh/server-client";
 import { getFunctionName } from "convex/server";
-import { Effect, Schema } from "effect";
+import { Effect, Option, Schema } from "effect";
 import { implementing, type EffectGen } from "effective-modules";
 import { appGithubPagesModules } from "../index";
 import type { IdTokenRequest } from "../github-actions-id-token/interface";
@@ -24,12 +24,12 @@ export class OrganizationDirectoryImpl extends implementing(appGithubPagesModule
       path: AUTHENTICATED_URL,
       args: { name: organization },
       bearer,
-      answer: Schema.NullOr(Schema.NonEmptyString),
+      answer: Schema.OptionFromNullOr(Schema.NonEmptyString),
     });
-    if (maybeUrl === null) {
+    if (Option.isNone(maybeUrl)) {
       return yield* Effect.fail(`Jive answers no server of the organization ${organization} to this job. It answers only a deploy job of Jive's shared pipeline on main, after a push or a manual run. The repository must be registered to ${organization} or be unregistered with a GitHub owner ID bound to ${organization}. The organization must have a server.`);
     }
-    yield* Effect.log(`The organization ${organization}'s server is ${maybeUrl}`);
-    return { organization, url: maybeUrl };
+    yield* Effect.log(`The organization ${organization}'s server is ${maybeUrl.value}`);
+    return { organization, url: maybeUrl.value };
   }
 }
