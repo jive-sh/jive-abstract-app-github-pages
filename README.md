@@ -41,7 +41,7 @@ the same thing is `jive-app-github-pages create <directory>`.
     "build": "astro build",
     "dev": "jive-app-github-pages dev"
   },
-  "devDependencies": { "jive-abstract-app-github-pages": "^0.1.0" },
+  "devDependencies": { "@types/bun": "^1.3.14", "jive-abstract-app-github-pages": "^0.4.0" },
   "jive": {
     "cicd": {
       "deploy": { "verb": "Deploy to", "branches": { "main": ["Production"] }, "previews": false, "sequentially": true },
@@ -76,8 +76,30 @@ span fields:
 - `buildScript` names a script in `package.json`, and not a `jive:cicd:*` hook, which would loop.
 
 `jive-app-github-pages create <directory> [--name <package>] [--domain <hostname>] [--skip-install]` writes a package
-in this shape, with a one-page site in `src/index.html` built by Bun's HTML bundler, its `.gitignore`, a README and
-its `.github/workflows/pipeline.yml`.
+in this shape, with a one-page site in `src/index.html` built by Bun's HTML bundler, a `tsconfig.json`, its
+`.gitignore`, a README and its `.github/workflows/pipeline.yml`. The new package passes its own audit.
+
+## What the audit needs
+
+The audit checks the site's own code before it checks the built site. It runs
+[jive-abstract-library's audit](https://github.com/jive-sh/jive-abstract-library#the-shared-lint-and-format-settings):
+the type check, the tests, the lint that bans `null` and `undefined`, and the format check. A site of only HTML, CSS and
+Markdown has nothing for these to check and needs nothing for them. A site with JavaScript or TypeScript needs:
+
+- its code formatted with the library's settings. The audit names each file that isn't, and prints the command that
+  formats them.
+- a `tsconfig.json`, once it has TypeScript. Plain JavaScript without one is linted by the rules that need no types.
+  `create` writes one that adds the browser's types to `jive-abstract-app-github-pages/tsconfig.json`, the strict settings
+  of jive-abstract-library, which need `@types/bun`. A site built with a framework keeps the one the framework
+  gives it, such as Astro's. TypeScript itself comes with this package; a site that installs its own `typescript` is
+  checked with that one.
+- in a Bun workspace, `"preserveSymlinks": false` in the `compilerOptions` of a `tsconfig.json` that extends this
+  package's. Bun installs a workspace's packages
+  [isolated](https://bun.com/docs/pm/isolated-installs), as links that TypeScript must follow to find Bun's types. The
+  audit fails without it, saying so. A workspace with `linker = "hoisted"` doesn't need it, and neither does a site
+  installed on its own, as its pipeline installs it.
+
+Versions before 0.4.0 checked only the built site.
 
 ## What each hook does
 
@@ -85,7 +107,7 @@ its `.github/workflows/pipeline.yml`.
 | --- | --- |
 | `get-config` | Prints the validated `jive` block as JSON. |
 | `build` | Runs `bun run <buildScript>` and checks it wrote `<outputDir>/index.html`. Then writes `CNAME` naming `domain`, or removes one when `domain` is null (with a warning naming what it replaced or removed), and writes an empty `.nojekyll`, which tells GitHub Pages the branch needs no Jekyll build. Jekyll would otherwise leave out every file and folder starting with `_`, such as Astro's `_astro/` ([Jekyll](https://docs.github.com/en/pages/setting-up-a-github-pages-site-with-jekyll/about-github-pages-and-jekyll)). |
-| `audit` | Checks the site has `index.html`, `.nojekyll`, and a `CNAME` exactly when `domain` is set, naming it. Replace this script to run the site's own checks as well. |
+| `audit` | Type-checks, tests, lints and format-checks the package's own code (see [What the audit needs](#what-the-audit-needs)). Then checks the site has `index.html`, `.nojekyll`, and a `CNAME` exactly when `domain` is set, naming it. |
 | `deploy:plan` | Plans a deploy (`{"deploy":true,"url":…}`) to where the site is served: `https://<domain>/` once the domain answers over https with a valid certificate, `http://<domain>/` before (GitHub Pages issues the certificate only after the domain's DNS points at it), or `https://<owner>.github.io/<repository>/` without a domain. |
 | `upload-artifacts` | Nothing; the pipeline's artifact already carries `outputDir`. |
 | `deploy` | Checks the site again and packs `outputDir` into one gzipped tar of its files. Then it asks Jive's server where the repository's organization's server is, hands that server the archive, and has it publish the site (see [Who publishes the site](#who-publishes-the-site)). It then asks every 5 seconds whether GitHub Pages serves the published commit, until it does (success) or its build failed (failure, with GitHub's reason), for at most 10 minutes. |
@@ -147,22 +169,28 @@ so: the body is not JSON, or it is JSON in another shape.
 ## How it is tested
 
 This repository is a library: its own pipeline publishes it to npm and never deploys a site. `bun run
-jive:cicd:audit` runs `tsc` and every test. Nothing in them reaches GitHub or any Jive server:
+jive:cicd:audit` type-checks it, runs the tests a change can affect, then lints it and checks its formatting, as
+[jive-abstract-library](https://github.com/jive-sh/jive-abstract-library) does for every package. No test reaches GitHub
+or any Jive server:
 
 - Unit tests (`src/**/*.test.ts`) cover:
   - the manifest's rules, the site URLs, and the scaffold, whose `package.json` passes every rule and needs no secret;
+  - the site's build of a real folder, with a fake build script: the `CNAME` it writes, replaces or removes;
   - the site's archive of a real folder, unpacked again with the strict tar decoder the connector uses;
   - the deploy's sequence against fake modules and a test clock: served at once, served after building, a failed
     build, a timeout, no server for the organization, and a refused publish;
   - the organization directory against fake modules: which of Jive's functions it reads, with which audience;
+  - calls of a Convex deployment over real HTTP against a local stand-in, and that an answer in the wrong shape is
+    described without being quoted;
   - publishing over real HTTP against a local stand-in for GitHub's ID token endpoint
     and an organization's server. These tests check which token goes to which address, that the upload carries
     none, and that the job's request token reaches only GitHub. They also check each refusal, a refusal whose reason
     can't be read, and answers outside the contract;
   - the audit's check of the `CNAME` file against `domain`.
-- `test/hooks.test.ts` runs `get-config`, `build`, `audit`, `deploy:plan`, `upload-artifacts` and `deploy`'s ID token
-  check through the CLI from source against the fixture site in `test/fixture`, and `create` followed by the new
-  package's own build and audit.
+- `test/hooks.test.ts` runs `get-config`, `build`, `deploy:plan`, `upload-artifacts` and `deploy`'s ID token check
+  through the CLI from source against the fixture site in `test/fixture`. It also runs `create`, then the new package's
+  own build, audit and `dev`. The audit passes that package as created and with a script and a test of its own, and fails
+  it on a `null` in its code or a built site that isn't ready.
 
 What only a consumer's pipeline can test: that the organization's server accepts its deploy job and refuses the rest,
 that its connector publishes and GitHub Pages builds the commit, and how long a real build takes.

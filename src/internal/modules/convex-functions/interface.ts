@@ -1,8 +1,9 @@
-import type { Redacted, Schema } from "effect";
+import type { Redacted } from "effect";
 import type { EffectGen } from "effective-modules";
+import type { AnswerSchema } from "../../common/server-answer";
 
 /** One call of a Convex deployment's public function, signed in with a bearer token its `auth.config.ts` trusts. */
-export interface ConvexFunctionCall<S extends Schema.Top> {
+export interface ConvexFunctionCall<S extends AnswerSchema> {
   /** The deployment's API address, e.g. "https://api.jive.sh" or "https://<name>.convex.cloud". */
   readonly deploymentUrl: string;
   readonly kind: "query" | "mutation" | "action";
@@ -17,5 +18,5 @@ export interface ConvexFunctionCall<S extends Schema.Top> {
 /** Convex's own HTTP client (`ConvexHttpClient`), as Effect. */
 export interface IConvexFunctions {
   /** Runs the function and decodes its answer; fails with the deployment's error message, which names no token. */
-  call<S extends Schema.Top & { readonly DecodingServices: never }>(input: ConvexFunctionCall<S>): EffectGen<S["Type"], string>;
+  call<S extends AnswerSchema>(input: ConvexFunctionCall<S>): EffectGen<S["Type"], string>;
 }

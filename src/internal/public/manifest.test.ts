@@ -9,7 +9,12 @@ function manifestWith(overrides: { readonly cicd: object; readonly site: object 
     version: "0.1.0",
     license: "MIT",
     scripts: {
-      ...Object.fromEntries(["get-config", "build", "audit", "deploy:plan", "upload-artifacts", "deploy"].map((hook) => [`jive:cicd:${hook}`, `jive-app-github-pages cicd ${hook}`])),
+      ...Object.fromEntries(
+        ["get-config", "build", "audit", "deploy:plan", "upload-artifacts", "deploy"].map((hook) => [
+          `jive:cicd:${hook}`,
+          `jive-app-github-pages cicd ${hook}`,
+        ]),
+      ),
       build: "astro build",
     },
     jive: {
@@ -39,14 +44,12 @@ describe("schema", () => {
     expect(withoutDomain).toEqual({ buildScript: "build", outputDir: "dist", domain: Option.none() });
   });
 
-  test.each([
-    { domain: "https://docs.jive.sh" },
-    { domain: "Docs.Jive.sh" },
-    { domain: "docs.jive.sh/" },
-    { domain: "localhost" },
-  ])("rejects the domain $domain, which is not a bare lowercase hostname", ({ domain }) => {
-    expect(() => decode(withSite({ domain }))).toThrow();
-  });
+  test.each([{ domain: "https://docs.jive.sh" }, { domain: "Docs.Jive.sh" }, { domain: "docs.jive.sh/" }, { domain: "localhost" }])(
+    "rejects the domain $domain, which is not a bare lowercase hostname",
+    ({ domain }) => {
+      expect(() => decode(withSite({ domain }))).toThrow();
+    },
+  );
 
   test.each([
     { outputDir: "/var/www", reason: "must be relative to the package" },
@@ -79,13 +82,19 @@ describe("crossFieldErrors", () => {
     { case: "previews on", cicd: deploy({ main: ["Production"] }, true), error: "cicd.deploy.previews must be false" },
     { case: "two environments", cicd: deploy({ main: ["Staging", "Production"] }), error: 'it deploys "Staging" from "main", "Production" from "main"' },
     { case: "two branches", cicd: deploy({ main: ["Production"], release: ["Production"] }), error: "at most one environment from one branch" },
-    { case: "the retired GH_PAGES_DEPLOY_TOKEN", cicd: { requiredSecrets: ["GH_PAGES_DEPLOY_TOKEN"] }, error: 'cicd.requiredSecrets must not list "GH_PAGES_DEPLOY_TOKEN"' },
+    {
+      case: "the retired GH_PAGES_DEPLOY_TOKEN",
+      cicd: { requiredSecrets: ["GH_PAGES_DEPLOY_TOKEN"] },
+      error: 'cicd.requiredSecrets must not list "GH_PAGES_DEPLOY_TOKEN"',
+    },
   ])("refuses $case", ({ cicd, error }) => {
     expect(crossFieldErrors(decode(withCicd(cicd)))).toEqual([expect.stringContaining(error)]);
   });
 
   test("refuses a buildScript that is missing or is a hook", () => {
-    expect(crossFieldErrors(decode(withSite({ buildScript: "compile" })))).toEqual([expect.stringContaining('"compile", which is not a script in package.json')]);
+    expect(crossFieldErrors(decode(withSite({ buildScript: "compile" })))).toEqual([
+      expect.stringContaining('"compile", which is not a script in package.json'),
+    ]);
     expect(crossFieldErrors(decode(withSite({ buildScript: "jive:cicd:build" })))).toEqual([expect.stringContaining("a hook script")]);
   });
 

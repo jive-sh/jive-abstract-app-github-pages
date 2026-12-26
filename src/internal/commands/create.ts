@@ -13,7 +13,9 @@ export const create = Cli.command({
   description: "create a new static site package served by GitHub Pages",
   flags: {
     name: Cli.flag.string({ description: "the package's npm name (default: the directory's name)" }),
-    domain: Cli.flag.string({ description: 'the custom domain to serve it at, e.g. "docs.example.com" (default: none, served at <owner>.github.io/<repository>)' }),
+    domain: Cli.flag.string({
+      description: 'the custom domain to serve it at, e.g. "docs.example.com" (default: none, served at <owner>.github.io/<repository>)',
+    }),
     "skip-install": Cli.flag.boolean({ description: "only write the files; skip bun install" }),
   },
   *run({ flags, args }) {

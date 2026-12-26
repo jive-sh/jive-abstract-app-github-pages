@@ -14,9 +14,11 @@ export class HttpsProbeImpl extends implementing(appGithubPagesModules.HttpsProb
       Effect.as(true),
       Effect.catchTags({ HttpClientError: () => Effect.succeed(false), TimeoutError: () => Effect.succeed(false) }),
     );
-    yield* Effect.log(answered
-      ? `https://${hostname}/ answers with a valid certificate`
-      : `https://${hostname}/ does not answer over https (no certificate yet, or no DNS record), so the site's URL is http://${hostname}/`);
+    yield* Effect.log(
+      answered
+        ? `https://${hostname}/ answers with a valid certificate`
+        : `https://${hostname}/ does not answer over https (no certificate yet, or no DNS record), so the site's URL is http://${hostname}/`,
+    );
     return answered;
   }
 }

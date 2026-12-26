@@ -1,6 +1,6 @@
-import { Effect, FileSystem, pipe } from "effect";
+import { Effect, FileSystem, Option, pipe } from "effect";
 import { implementing, type EffectGen } from "effective-modules";
-import { OSPlatform } from "jive-abstract-library";
+import { OSPlatform, SPAWN_PROCESS_DEFAULTS } from "jive-abstract-library";
 import { dirname, join } from "node:path";
 import { scaffoldFiles } from "../../public/scaffold";
 import { appGithubPagesModules } from "../index";
@@ -10,9 +10,15 @@ export class ScaffoldImpl extends implementing(appGithubPagesModules.Scaffold).u
   *create(input: CreateInput): EffectGen<ReadonlyArray<string>, string> {
     const fs = this.getDependency(FileSystem.FileSystem);
     const { directory } = input;
-    const exists = yield* pipe(fs.exists(directory), Effect.mapError((e) => `Cannot check for ${directory}: ${e.message}`));
+    const exists = yield* pipe(
+      fs.exists(directory),
+      Effect.mapError((e) => `Cannot check for ${directory}: ${e.message}`),
+    );
     if (exists) {
-      const entries = yield* pipe(fs.readDirectory(directory), Effect.mapError((e) => `Cannot read ${directory}: ${e.message}`));
+      const entries = yield* pipe(
+        fs.readDirectory(directory),
+        Effect.mapError((e) => `Cannot read ${directory}: ${e.message}`),
+      );
       if (entries.length > 0) return yield* Effect.fail(`${directory} is not empty; create a package in a new or empty directory`);
     }
 
@@ -29,9 +35,10 @@ export class ScaffoldImpl extends implementing(appGithubPagesModules.Scaffold).u
     if (input.install) {
       yield* Effect.log(`Installing ${input.scaffold.packageName}'s dependencies`);
       const { exitCode } = yield* this.dependencies.OSPlatform.spawnProcess({
+        ...SPAWN_PROCESS_DEFAULTS,
         command: "bun",
         args: ["install"],
-        cwd: directory,
+        maybeCwd: Option.some(directory),
         stdout: "inherit",
         stderr: "inherit",
       });

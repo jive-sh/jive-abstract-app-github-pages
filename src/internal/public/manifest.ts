@@ -42,18 +42,21 @@ function outputDirProblem(path: string): Option.Option<string> {
  * `Schema.OptionFromNullOr`, spelled out so the description sits on the nullable shape the JSON Schema is generated
  * from; one on the Option it decodes to never reaches the editor.
  */
-const Domain = Schema.NullOr(Hostname).annotate({
-  description: 'The site\'s custom domain, e.g. "docs.example.com", or null to serve it at https://<owner>.github.io/<repository>/. The build writes it as the site\'s CNAME file, which is what makes GitHub Pages serve the site there; the DNS record pointing it at GitHub Pages is yours to create.',
-}).pipe(Schema.decodeTo(Schema.Option(Schema.toType(Hostname)), SchemaTransformation.optionFromNullOr()));
+const Domain = Schema.NullOr(Hostname)
+  .annotate({
+    description:
+      "The site's custom domain, e.g. \"docs.example.com\", or null to serve it at https://<owner>.github.io/<repository>/. The build writes it as the site's CNAME file, which is what makes GitHub Pages serve the site there; the DNS record pointing it at GitHub Pages is yours to create.",
+  })
+  .pipe(Schema.decodeTo(Schema.Option(Schema.toType(Hostname)), SchemaTransformation.optionFromNullOr()));
 
 /** The `app-github-pages` block. Every field is required, so the schema lists everything a package can configure. */
 export const AppGithubPagesSchema = Schema.Struct({
   buildScript: Schema.NonEmptyString.annotate({
     description: 'The package.json script that writes the site into outputDir, e.g. "build". The build hook runs it as `bun run <buildScript>`.',
   }),
-  outputDir: Schema.NonEmptyString
-    .annotate({ description: 'The folder, relative to the package, that buildScript writes the site into, e.g. "dist". Its contents are what GitHub Pages serves.' })
-    .check(Schema.makeFilter((path) => Option.getOrElse(outputDirProblem(path), () => true))),
+  outputDir: Schema.NonEmptyString.annotate({
+    description: 'The folder, relative to the package, that buildScript writes the site into, e.g. "dist". Its contents are what GitHub Pages serves.',
+  }).check(Schema.makeFilter((path) => Option.getOrElse(outputDirProblem(path), () => true))),
   domain: Domain,
 });
 export type AppGithubPagesConfig = Schema.Schema.Type<typeof AppGithubPagesSchema>;
@@ -75,8 +78,7 @@ export interface DeployTarget {
 }
 
 function deployTargets(cicd: CicdConfig): ReadonlyArray<DeployTarget> {
-  return Object.entries(cicd.deploy.branches).flatMap(([branch, environments]) =>
-    environments.map((environment) => ({ branch, environment })));
+  return Object.entries(cicd.deploy.branches).flatMap(([branch, environments]) => environments.map((environment) => ({ branch, environment })));
 }
 
 /**
@@ -101,13 +103,19 @@ export function crossFieldErrors(packageJson: Pick<PackageJson, "scripts" | "jiv
   }
   const targets = deployTargets(cicd);
   if (targets.length > 1) {
-    errors.push(`cicd.deploy.branches must deploy at most one environment from one branch, since a repository has one GitHub Pages site; it deploys ${targets.map(({ branch, environment }) => `"${environment}" from "${branch}"`).join(", ")}`);
+    errors.push(
+      `cicd.deploy.branches must deploy at most one environment from one branch, since a repository has one GitHub Pages site; it deploys ${targets.map(({ branch, environment }) => `"${environment}" from "${branch}"`).join(", ")}`,
+    );
   }
   if (Option.exists(Option.fromUndefinedOr(cicd.requiredSecrets), (secrets) => secrets.includes(RETIRED_DEPLOY_TOKEN_SECRET))) {
-    errors.push(`cicd.requiredSecrets must not list "${RETIRED_DEPLOY_TOKEN_SECRET}": the organization's server publishes the site with its GitHub Pages connector, so the deploy needs no token, and the deploy job would fail asking Jive for one; remove it, and the repository's secret of that name`);
+    errors.push(
+      `cicd.requiredSecrets must not list "${RETIRED_DEPLOY_TOKEN_SECRET}": the organization's server publishes the site with its GitHub Pages connector, so the deploy needs no token, and the deploy job would fail asking Jive for one; remove it, and the repository's secret of that name`,
+    );
   }
   if (buildScript.startsWith(HOOK_SCRIPT_PREFIX)) {
-    errors.push(`jive.${ABSTRACT_KEY}.buildScript is "${buildScript}", a hook script; the build hook runs buildScript, so it must name the script that builds the site`);
+    errors.push(
+      `jive.${ABSTRACT_KEY}.buildScript is "${buildScript}", a hook script; the build hook runs buildScript, so it must name the script that builds the site`,
+    );
   } else if (!Object.hasOwn(packageJson.scripts, buildScript)) {
     errors.push(`jive.${ABSTRACT_KEY}.buildScript is "${buildScript}", which is not a script in package.json`);
   }

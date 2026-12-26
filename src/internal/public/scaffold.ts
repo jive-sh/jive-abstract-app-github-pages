@@ -66,6 +66,13 @@ const PIPELINE_YML = lines(
 
 const GITIGNORE = lines("node_modules", "dist", ".DS_Store", "package.schema.json");
 
+/**
+ * The strict settings every Jive package type-checks with, plus the browser's types. The new site has no TypeScript yet;
+ * this is here because the audit fails its first script without it. It extends this package's own tsconfig.json, which
+ * extends jive-abstract-library's: an isolated install lets a site reach only the packages it depends on itself.
+ */
+const TSCONFIG = json({ extends: `${ABSTRACT_PACKAGE_NAME}/tsconfig.json`, compilerOptions: { lib: ["ESNext", "DOM", "DOM.Iterable"] } });
+
 function indexHtml(input: ScaffoldInput): string {
   return lines(
     "<!doctype html>",
@@ -96,6 +103,10 @@ function readme(input: ScaffoldInput): string {
     "- `src/index.html` is the site; `bun run build` bundles it into `dist/` with Bun's HTML bundler. Replace the",
     `  \`build\` script with any generator that writes the site into \`jive.${ABSTRACT_KEY}.outputDir\`.`,
     `- \`bun run dev\` keeps \`package.schema.json\` current, so your editor checks the \`jive\` block in package.json.`,
+    "- `bun run jive:cicd:audit` type-checks, tests, lints and format-checks the site's own code, then checks the built site.",
+    "  A new site has no code to check yet: `tsconfig.json` and `@types/bun` are here for its first script and test.",
+    '- In a Bun workspace with isolated installs, Bun\'s default there, add `"preserveSymlinks": false` to the',
+    "  `compilerOptions` in `tsconfig.json`. The audit says so when a site with TypeScript needs it.",
     "- The repository's GitHub Pages source must be the `gh-pages` branch at `/`; the first deploy says so if it is not.",
     "- The deploy needs no secret: the server of the repository's Jive organization publishes the site with its GitHub",
     "  Pages connector, for this repository's own deploy job on `main` only.",
@@ -116,7 +127,8 @@ export function scaffoldFiles(input: ScaffoldInput): ScaffoldFiles {
         build: "bun build ./src/index.html --outdir dist",
         dev: `${CLI_CMD_NAME} dev`,
       },
-      devDependencies: { [ABSTRACT_PACKAGE_NAME]: `^${input.abstractVersion}` },
+      // The shared tsconfig.json names Bun's types. TypeScript itself comes with the abstract.
+      devDependencies: { "@types/bun": "^1.3.14", [ABSTRACT_PACKAGE_NAME]: `^${input.abstractVersion}` },
       jive: {
         cicd: {
           deploy: { verb: "Deploy to", branches: { main: ["Production"] }, previews: false, sequentially: true },
@@ -129,6 +141,7 @@ export function scaffoldFiles(input: ScaffoldInput): ScaffoldFiles {
     }),
     ".gitignore": GITIGNORE,
     ".github/workflows/pipeline.yml": PIPELINE_YML,
+    "tsconfig.json": TSCONFIG,
     "src/index.html": indexHtml(input),
     "README.md": readme(input),
   };

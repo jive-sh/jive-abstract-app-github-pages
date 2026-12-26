@@ -12,17 +12,25 @@ import type { DeployInput, IDeployer } from "./interface";
 export const BUILD_POLL_INTERVAL = Duration.seconds(5);
 export const BUILD_TIMEOUT = Duration.minutes(10);
 
-export class DeployerImpl extends implementing(appGithubPagesModules.Deployer)
-  .uses(appGithubPagesModules.Package, appGithubPagesModules.Site, appGithubPagesModules.OrganizationDirectory, appGithubPagesModules.OrganizationSites)
-  implements IDeployer {
+export class DeployerImpl
+  extends implementing(appGithubPagesModules.Deployer).uses(
+    appGithubPagesModules.Package,
+    appGithubPagesModules.Site,
+    appGithubPagesModules.OrganizationDirectory,
+    appGithubPagesModules.OrganizationSites,
+  )
+  implements IDeployer
+{
   *deploy(input: DeployInput): EffectGen<void, string> {
     const { Package, Site, OrganizationDirectory, OrganizationSites } = this.dependencies;
     const { context, environment, idTokenRequest } = input;
     const packageJson = yield* Package.load();
     const config = packageJson.jive[ABSTRACT_KEY];
-    const target = siteDeployTarget(packageJson.jive.cicd);
-    if (Option.isNone(target) || target.value.environment !== environment) {
-      return yield* Effect.fail(`"${environment}" is not the environment this package deploys its site to${Option.isSome(target) ? ` ("${target.value.environment}")` : "; cicd.deploy.branches deploys nothing"}`);
+    const maybeTarget = siteDeployTarget(packageJson.jive.cicd);
+    if (Option.isNone(maybeTarget) || maybeTarget.value.environment !== environment) {
+      return yield* Effect.fail(
+        `"${environment}" is not the environment this package deploys its site to${Option.isSome(maybeTarget) ? ` ("${maybeTarget.value.environment}")` : "; cicd.deploy.branches deploys nothing"}`,
+      );
     }
     yield* Site.check(config);
     const archive = yield* Site.archive(config);
@@ -31,7 +39,9 @@ export class DeployerImpl extends implementing(appGithubPagesModules.Deployer)
     const repositoryName = `${owner}/${name}`;
     // Jive names an organization bound to a GitHub owner after that owner, and its server checks the same binding.
     const server = yield* OrganizationDirectory.serverOf({ organization: owner, idTokenRequest });
-    yield* Effect.log(`Having ${server.organization}'s server publish ${config.outputDir} to ${repositoryName}'s ${PUBLISHING_BRANCH} branch for ${environment}`);
+    yield* Effect.log(
+      `Having ${server.organization}'s server publish ${config.outputDir} to ${repositoryName}'s ${PUBLISHING_BRANCH} branch for ${environment}`,
+    );
     const revision = yield* OrganizationSites.publish({
       server,
       idTokenRequest,
@@ -45,7 +55,11 @@ export class DeployerImpl extends implementing(appGithubPagesModules.Deployer)
   }
 
   /** Asks until GitHub Pages serves `revision` or fails to build it, for at most `BUILD_TIMEOUT`. */
-  private *awaitPublication(input: { readonly server: OrganizationServer; readonly idTokenRequest: IdTokenRequest; readonly revision: string }): EffectGen<SitePublication, string> {
+  private *awaitPublication(input: {
+    readonly server: OrganizationServer;
+    readonly idTokenRequest: IdTokenRequest;
+    readonly revision: string;
+  }): EffectGen<SitePublication, string> {
     const { OrganizationSites } = this.dependencies;
     const deadline = Duration.toMillis(BUILD_TIMEOUT);
     let waited = 0;

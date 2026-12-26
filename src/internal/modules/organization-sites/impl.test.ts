@@ -1,5 +1,5 @@
 import { afterAll, beforeEach, describe, expect, test as buntest } from "bun:test";
-import { Effect, Layer, Option, Record, Redacted, pipe } from "effect";
+import { Effect, Layer, Option, Record, Redacted, Schema, pipe } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { effunct, type EffectGen } from "effective-modules";
 import { GithubActionsIdTokenImpl } from "../github-actions-id-token/impl";
@@ -15,7 +15,9 @@ import type { IOrganizationSites } from "./interface";
  */
 
 function test(name: string, body: () => EffectGen<void, unknown, never>) {
-  buntest(name, async () => { await Effect.runPromise(effunct(body)()); });
+  buntest(name, async () => {
+    await Effect.runPromise(effunct(body)());
+  });
 }
 
 interface Recorded {
@@ -83,33 +85,36 @@ beforeEach(() => {
   };
 });
 
-const layer = pipe(
-  OrganizationSitesImpl.Layer,
-  Layer.provideMerge(GithubActionsIdTokenImpl.Layer),
-  Layer.provideMerge(FetchHttpClient.layer),
-);
+const layer = pipe(OrganizationSitesImpl.Layer, Layer.provideMerge(GithubActionsIdTokenImpl.Layer), Layer.provideMerge(FetchHttpClient.layer));
 
-const loopbackFetch = Object.assign((...[input, ...init]: Parameters<typeof fetch>) => {
-  const url = new URL(String(input));
-  if (url.origin === actionsOrigin) return fetch(new URL(url.pathname + url.search, base), ...init);
-  if (url.origin === base) return fetch(url, ...init);
-  throw new Error(`Unexpected request origin ${url.origin}`);
-}, { preconnect: fetch.preconnect });
+const loopbackFetch = Object.assign(
+  (...[input, ...init]: Parameters<typeof fetch>) => {
+    const url = new URL(String(input));
+    if (url.origin === actionsOrigin) return fetch(new URL(url.pathname + url.search, base), ...init);
+    if (url.origin === base) return fetch(url, ...init);
+    throw new Error(`Unexpected request origin ${url.origin}`);
+  },
+  { preconnect: fetch.preconnect },
+);
 
 const run = <A>(body: (sites: IOrganizationSites) => EffectGen<A, string>) =>
   pipe(
-    Effect.result(effunct(function* (): EffectGen<A, string, AppGithubPagesModules.OrganizationSites> {
-      return yield* body(yield* appGithubPagesModules.OrganizationSites);
-    })()),
+    Effect.result(
+      effunct(function* (): EffectGen<A, string, AppGithubPagesModules.OrganizationSites> {
+        return yield* body(yield* appGithubPagesModules.OrganizationSites);
+      })(),
+    ),
     Effect.provide(layer),
     Effect.provideService(FetchHttpClient.Fetch, loopbackFetch),
   );
 
-const publish = () => run((sites) => sites.publish({ server: organizationServer, idTokenRequest, archive: ARCHIVE, message: "Deploy jive-sh/docs@1a2b to Production" }));
+const publish = () =>
+  run((sites) => sites.publish({ server: organizationServer, idTokenRequest, archive: ARCHIVE, message: "Deploy jive-sh/docs@1a2b to Production" }));
 const publication = () => run((sites) => sites.publication({ server: { ...organizationServer, url: actionsOrigin }, idTokenRequest, revision: REVISION }));
 const callsOf = (path: string) => recorded.filter((request) => request.path === path);
 const ciCalls = () => recorded.filter(({ path }) => path.startsWith("/ci/pages/"));
-const callArgs = () => ciCalls().map(({ path, body }) => ({ path, args: JSON.parse(new TextDecoder().decode(body)) }));
+const decodeArgs = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Record(Schema.String, Schema.String)));
+const callArgs = () => ciCalls().map(({ path, body }) => ({ path, args: decodeArgs(new TextDecoder().decode(body)) }));
 const failsWith = (failure: string) => expect.objectContaining({ _tag: "Failure", failure });
 
 describe("publish", () => {
@@ -131,20 +136,26 @@ describe("publish", () => {
 
   test("uploads exactly the archive's bytes as gzip, with no token of any kind", function* () {
     yield* publish();
-    expect(callsOf("/upload")).toEqual([{
-      path: "/upload",
-      method: "POST",
-      maybeAuthorization: Option.none(),
-      maybeContentType: Option.some("application/gzip"),
-      body: ARCHIVE,
-    }]);
+    expect(callsOf("/upload")).toEqual([
+      {
+        path: "/upload",
+        method: "POST",
+        maybeAuthorization: Option.none(),
+        maybeContentType: Option.some("application/gzip"),
+        body: ARCHIVE,
+      },
+    ]);
   });
 
   test("the request token only ever goes to GitHub's ID token endpoint", function* () {
     yield* publish();
     yield* publication();
-    const leaked = recorded.filter(({ path, maybeAuthorization, body }) => path !== "/id-token"
-      && (Option.exists(maybeAuthorization, (authorization) => authorization.includes("request-token")) || new TextDecoder().decode(body).includes("request-token")));
+    const leaked = recorded.filter(
+      ({ path, maybeAuthorization, body }) =>
+        path !== "/id-token" &&
+        (Option.exists(maybeAuthorization, (authorization) => authorization.includes("request-token")) ||
+          new TextDecoder().decode(body).includes("request-token")),
+    );
     expect(leaked).toEqual([]);
   });
 
@@ -196,10 +207,26 @@ describe("publish", () => {
   }
 
   const idTokenAnswers: ReadonlyArray<{ readonly name: string; readonly answer: IdTokenAnswer; readonly problem: string }> = [
-    { name: "refuses the ID token", answer: () => new Response("forbidden", { status: 403 }), problem: "GitHub refused the job's ID token for jive-organization:jive-sh with HTTP 403" },
-    { name: "answers a body that is not JSON", answer: () => new Response("token"), problem: "GitHub answered the ID token request for jive-organization:jive-sh with a body that is not JSON" },
-    { name: "answers no token", answer: () => Response.json({ count: 1 }), problem: "GitHub's ID token answer for jive-organization:jive-sh is not {\"value\": <token>}: " },
-    { name: "answers an empty body", answer: () => new Response(""), problem: "GitHub's ID token answer for jive-organization:jive-sh is not {\"value\": <token>}: " },
+    {
+      name: "refuses the ID token",
+      answer: () => new Response("forbidden", { status: 403 }),
+      problem: "GitHub refused the job's ID token for jive-organization:jive-sh with HTTP 403",
+    },
+    {
+      name: "answers a body that is not JSON",
+      answer: () => new Response("token"),
+      problem: "GitHub answered the ID token request for jive-organization:jive-sh with a body that is not JSON",
+    },
+    {
+      name: "answers no token",
+      answer: () => Response.json({ count: 1 }),
+      problem: 'GitHub\'s ID token answer for jive-organization:jive-sh is not {"value": <token>}: ',
+    },
+    {
+      name: "answers an empty body",
+      answer: () => new Response(""),
+      problem: 'GitHub\'s ID token answer for jive-organization:jive-sh is not {"value": <token>}: ',
+    },
   ];
   for (const { name, answer, problem } of idTokenAnswers) {
     test(`asks the server nothing when GitHub ${name}`, function* () {
@@ -219,7 +246,11 @@ describe("publish", () => {
 
   const unreadableRejections: ReadonlyArray<{ readonly name: string; readonly answer: () => Response; readonly problem: string }> = [
     { name: "that is not JSON", answer: () => new Response("<h1>Forbidden</h1>", { status: 403 }), problem: "HTTP 403 with a body that is not JSON" },
-    { name: "outside the contract", answer: () => Response.json({ error: "Forbidden" }, { status: 403 }), problem: "HTTP 403 in a shape this abstract doesn't read" },
+    {
+      name: "outside the contract",
+      answer: () => Response.json({ error: "Forbidden" }, { status: 403 }),
+      problem: "HTTP 403 in a shape this abstract doesn't read",
+    },
   ];
   for (const { name, answer, problem } of unreadableRejections) {
     test(`says a rejection's reason could not be read when it comes in a body ${name}`, function* () {
@@ -237,6 +268,24 @@ describe("publish", () => {
       expect(result).toEqual(expect.objectContaining({ _tag: "Failure", failure: expect.stringContaining("answered HTTP 307") }));
       expect(callsOf("/redirect-target")).toEqual([]);
       expect(callsOf(PIPELINE_SITES.publish)).toEqual([]);
+    });
+  }
+});
+
+describe("the address of the organization's server", () => {
+  const refused = [
+    "http://jive-sh-org.convex.cloud",
+    "https://jive-sh-org.convex.cloud.example.com",
+    "https://example.com",
+    "https://someone@jive-sh-org.convex.cloud",
+    "https://jive-sh-org.convex.cloud:8443",
+    "not a url",
+  ];
+  for (const url of refused) {
+    test(`no ID token is asked for and nothing is sent when Jive recorded ${url}`, function* () {
+      const result = yield* run((sites) => sites.publish({ server: { ...organizationServer, url }, idTokenRequest, archive: ARCHIVE, message: "Deploy" }));
+      expect(result).toEqual(failsWith("Cannot find the HTTP Actions address for jive-sh's server from its recorded URL"));
+      expect(recorded).toEqual([]);
     });
   }
 });

@@ -11,9 +11,10 @@ export const MAIN_SERVER_AUDIENCE = "https://api.jive.sh";
 
 const AUTHENTICATED_URL = getFunctionName(api.organizationBuildPlan.authenticatedUrl);
 
-export class OrganizationDirectoryImpl extends implementing(appGithubPagesModules.OrganizationDirectory)
-  .uses(appGithubPagesModules.GithubActionsIdToken, appGithubPagesModules.ConvexFunctions)
-  implements IOrganizationDirectory {
+export class OrganizationDirectoryImpl
+  extends implementing(appGithubPagesModules.OrganizationDirectory).uses(appGithubPagesModules.GithubActionsIdToken, appGithubPagesModules.ConvexFunctions)
+  implements IOrganizationDirectory
+{
   *serverOf(input: { readonly organization: string; readonly idTokenRequest: IdTokenRequest }): EffectGen<OrganizationServer, string> {
     const { GithubActionsIdToken, ConvexFunctions } = this.dependencies;
     const { organization } = input;
@@ -27,7 +28,9 @@ export class OrganizationDirectoryImpl extends implementing(appGithubPagesModule
       answer: Schema.OptionFromNullOr(Schema.NonEmptyString),
     });
     if (Option.isNone(maybeUrl)) {
-      return yield* Effect.fail(`Jive answers no server of the organization ${organization} to this job. It answers only a deploy job of Jive's shared pipeline on main, after a push or a manual run. The repository must be registered to ${organization} or be unregistered with a GitHub owner ID bound to ${organization}. The organization must have a server.`);
+      return yield* Effect.fail(
+        `Jive answers no server of the organization ${organization} to this job. It answers only a deploy job of Jive's shared pipeline on main, after a push or a manual run. The repository must be registered to ${organization} or be unregistered with a GitHub owner ID bound to ${organization}. The organization must have a server.`,
+      );
     }
     yield* Effect.log(`The organization ${organization}'s server is ${maybeUrl.value}`);
     return { organization, url: maybeUrl.value };

@@ -20,28 +20,37 @@ import { BUILD_POLL_INTERVAL, BUILD_TIMEOUT, DeployerImpl } from "./impl";
  */
 
 function test(name: string, body: () => EffectGen<void, unknown, never>) {
-  buntest(name, async () => { await Effect.runPromise(effunct(body)()); });
+  buntest(name, async () => {
+    await Effect.runPromise(effunct(body)());
+  });
 }
 
-const packageJson = Effect.orDie(Schema.decodeUnknownEffect(PackageJsonSchema)({
-  $schema: "./package.schema.json",
-  name: "@jive-sh/docs",
-  version: "0.1.0",
-  license: "MIT",
-  scripts: {
-    ...Object.fromEntries(["get-config", "build", "audit", "deploy:plan", "upload-artifacts", "deploy"].map((hook) => [`jive:cicd:${hook}`, `jive-app-github-pages cicd ${hook}`])),
-    build: "astro build",
-  },
-  jive: {
-    cicd: {
-      deploy: { verb: "Deploy to", branches: { main: ["Production"] }, previews: false, sequentially: true },
-      runsOnPullRequests: true,
-      runsOn: "ubuntu-latest",
-      requiredSecrets: [],
+const packageJson = Effect.orDie(
+  Schema.decodeUnknownEffect(PackageJsonSchema)({
+    $schema: "./package.schema.json",
+    name: "@jive-sh/docs",
+    version: "0.1.0",
+    license: "MIT",
+    scripts: {
+      ...Object.fromEntries(
+        ["get-config", "build", "audit", "deploy:plan", "upload-artifacts", "deploy"].map((hook) => [
+          `jive:cicd:${hook}`,
+          `jive-app-github-pages cicd ${hook}`,
+        ]),
+      ),
+      build: "astro build",
     },
-    "app-github-pages": { buildScript: "build", outputDir: "dist", domain: "docs.jive.sh" },
-  },
-}));
+    jive: {
+      cicd: {
+        deploy: { verb: "Deploy to", branches: { main: ["Production"] }, previews: false, sequentially: true },
+        runsOnPullRequests: true,
+        runsOn: "ubuntu-latest",
+        requiredSecrets: [],
+      },
+      "app-github-pages": { buildScript: "build", outputDir: "dist", domain: "docs.jive.sh" },
+    },
+  }),
+);
 
 const context: PipelineContext = {
   provider: "Github",
@@ -81,13 +90,25 @@ interface Call {
 
 function deployWith(scenario: Scenario) {
   const calls: Array<Call> = [];
-  const record = (method: string, input: object) => Effect.sync(() => { calls.push({ method, input }); });
+  const record = (method: string, input: object) =>
+    Effect.sync(() => {
+      calls.push({ method, input });
+    });
   let publications = scenario.publications;
   const layers = Layer.mergeAll(
-    PackageImpl.mockLayer({ *load(): EffectGen<PackageJson, string> { return yield* packageJson; } }),
+    PackageImpl.mockLayer({
+      *load(): EffectGen<PackageJson, string> {
+        return yield* packageJson;
+      },
+    }),
     SiteImpl.mockLayer({
-      *check() { yield* record("checkSite", {}); },
-      *archive() { yield* record("archive", {}); return ARCHIVE; },
+      *check() {
+        yield* record("checkSite", {});
+      },
+      *archive() {
+        yield* record("archive", {});
+        return ARCHIVE;
+      },
     }),
     OrganizationDirectoryImpl.mockLayer({
       *serverOf(input: { readonly organization: string; readonly idTokenRequest: IdTokenRequest }): EffectGen<OrganizationServer, string> {
@@ -96,11 +117,25 @@ function deployWith(scenario: Scenario) {
       },
     }),
     OrganizationSitesImpl.mockLayer({
-      *publish(input: { readonly server: OrganizationServer; readonly idTokenRequest: IdTokenRequest; readonly archive: Uint8Array; readonly message: string }): EffectGen<string, string> {
-        yield* record("publish", { server: input.server, archive: input.archive === ARCHIVE, message: input.message, idTokenRequest: input.idTokenRequest === idTokenRequest });
+      *publish(input: {
+        readonly server: OrganizationServer;
+        readonly idTokenRequest: IdTokenRequest;
+        readonly archive: Uint8Array;
+        readonly message: string;
+      }): EffectGen<string, string> {
+        yield* record("publish", {
+          server: input.server,
+          archive: input.archive === ARCHIVE,
+          message: input.message,
+          idTokenRequest: input.idTokenRequest === idTokenRequest,
+        });
         return yield* Effect.fromResult(scenario.publish);
       },
-      *publication(input: { readonly server: OrganizationServer; readonly idTokenRequest: IdTokenRequest; readonly revision: string }): EffectGen<SitePublication, string> {
+      *publication(input: {
+        readonly server: OrganizationServer;
+        readonly idTokenRequest: IdTokenRequest;
+        readonly revision: string;
+      }): EffectGen<SitePublication, string> {
         yield* record("publication", { revision: input.revision });
         const [answer, ...later] = publications;
         if (Arr.isReadonlyArrayNonEmpty(later)) publications = later;
@@ -109,9 +144,11 @@ function deployWith(scenario: Scenario) {
     }),
   );
   const deploy = pipe(
-    Effect.result(effunct(function* (): EffectGen<void, string, AppGithubPagesModules.Deployer> {
-      yield* (yield* appGithubPagesModules.Deployer).deploy({ environment: scenario.environment, context, idTokenRequest });
-    })()),
+    Effect.result(
+      effunct(function* (): EffectGen<void, string, AppGithubPagesModules.Deployer> {
+        yield* (yield* appGithubPagesModules.Deployer).deploy({ environment: scenario.environment, context, idTokenRequest });
+      })(),
+    ),
     Effect.provide(pipe(DeployerImpl.Layer, Layer.provide(layers))),
   );
   return pipe(
@@ -166,7 +203,9 @@ describe("deploy", () => {
   test("fails after the timeout when the build never finishes", function* () {
     const { result, calls } = yield* deployWith({ ...SERVED_AT_ONCE, publications: [{ status: "building" }] });
     expect(result).toEqual(expect.objectContaining({ _tag: "Failure", failure: `GitHub Pages had not finished building ${PUBLISHED} after 10m` }));
-    expect(methods(calls).filter((method) => method === "publication").length).toBe(Duration.toMillis(BUILD_TIMEOUT) / Duration.toMillis(BUILD_POLL_INTERVAL) + 1);
+    expect(methods(calls).filter((method) => method === "publication").length).toBe(
+      Duration.toMillis(BUILD_TIMEOUT) / Duration.toMillis(BUILD_POLL_INTERVAL) + 1,
+    );
   });
 
   test("publishes nothing when Jive answers no server for the organization", function* () {
@@ -176,14 +215,21 @@ describe("deploy", () => {
   });
 
   test("asks nothing more when the organization's server refuses the publish", function* () {
-    const { result, calls } = yield* deployWith({ ...SERVED_AT_ONCE, publish: Result.fail("jive-sh's server refused publishing the site: a pull_request run may not publish") });
-    expect(result).toEqual(expect.objectContaining({ _tag: "Failure", failure: "jive-sh's server refused publishing the site: a pull_request run may not publish" }));
+    const { result, calls } = yield* deployWith({
+      ...SERVED_AT_ONCE,
+      publish: Result.fail("jive-sh's server refused publishing the site: a pull_request run may not publish"),
+    });
+    expect(result).toEqual(
+      expect.objectContaining({ _tag: "Failure", failure: "jive-sh's server refused publishing the site: a pull_request run may not publish" }),
+    );
     expect(methods(calls)).toEqual(["checkSite", "archive", "serverOf", "publish"]);
   });
 
   test("refuses an environment the package does not deploy, before touching anything", function* () {
     const { result, calls } = yield* deployWith({ ...SERVED_AT_ONCE, environment: "Staging" });
-    expect(result).toEqual(expect.objectContaining({ _tag: "Failure", failure: '"Staging" is not the environment this package deploys its site to ("Production")' }));
+    expect(result).toEqual(
+      expect.objectContaining({ _tag: "Failure", failure: '"Staging" is not the environment this package deploys its site to ("Production")' }),
+    );
     expect(calls).toEqual([]);
   });
 });

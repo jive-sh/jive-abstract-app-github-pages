@@ -3,10 +3,7 @@ import type { IdTokenRequest } from "../github-actions-id-token/interface";
 import type { OrganizationServer } from "../organization-directory/interface";
 
 /** How far GitHub Pages is with a published revision of the publishing branch. */
-export type SitePublication =
-  | { readonly status: "building" }
-  | { readonly status: "served" }
-  | { readonly status: "failed"; readonly reason: string };
+export type SitePublication = { readonly status: "building" } | { readonly status: "served" } | { readonly status: "failed"; readonly reason: string };
 
 /**
  * The organization's server publishing the job's own repository's site through its GitHub Pages connector. The

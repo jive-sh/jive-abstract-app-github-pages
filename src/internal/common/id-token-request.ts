@@ -17,8 +17,10 @@ const IdTokenVariables = Config.all({
 export function* readIdTokenRequest(): EffectGen<IdTokenRequest, string> {
   return yield* pipe(
     IdTokenVariables,
-    Effect.mapError(() =>
-      `${REQUEST_URL} and ${REQUEST_TOKEN} are not set, so this job can't ask GitHub for its ID token. GitHub sets them `
-      + `in a job granted id-token: write, as Jive's shared pipeline grants its deploy job; the deploy runs only there`),
+    Effect.mapError(
+      () =>
+        `${REQUEST_URL} and ${REQUEST_TOKEN} are not set, so this job can't ask GitHub for its ID token. GitHub sets them ` +
+        `in a job granted id-token: write, as Jive's shared pipeline grants its deploy job; the deploy runs only there`,
+    ),
   );
 }

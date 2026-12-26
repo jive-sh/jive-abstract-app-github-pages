@@ -1,6 +1,7 @@
-import { Effect, Redacted, Schema, flow, pipe } from "effect";
+import { Effect, Redacted, Schema, pipe } from "effect";
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
 import { implementing, type EffectGen } from "effective-modules";
+import { type AnswerSchema, decodeJsonBody } from "../../common/server-answer";
 import { appGithubPagesModules } from "../index";
 import type { IdTokenRequest } from "../github-actions-id-token/interface";
 import type { OrganizationServer } from "../organization-directory/interface";
@@ -21,8 +22,7 @@ export const PIPELINE_SITES = {
 
 function httpActionsOrigin(url: string): string {
   const parsed = new URL(url);
-  if (parsed.protocol !== "https:" || parsed.username || parsed.password || parsed.port ||
-      !/^[a-z0-9-]+\.convex\.(cloud|site)$/.test(parsed.hostname)) {
+  if (parsed.protocol !== "https:" || parsed.username || parsed.password || parsed.port || !/^[a-z0-9-]+\.convex\.(cloud|site)$/.test(parsed.hostname)) {
     throw new Error("Expected a hosted Convex deployment URL");
   }
   parsed.hostname = parsed.hostname.replace(/\.cloud$/, ".site");
@@ -41,9 +41,10 @@ const PublicationAnswer = Schema.Union([
 /** The organization server's answer after it stores the archive and binds it to the repository. */
 const UploadedFile = Schema.Struct({ storageId: Schema.NonEmptyString });
 
-export class OrganizationSitesImpl extends implementing(appGithubPagesModules.OrganizationSites)
-  .uses(appGithubPagesModules.GithubActionsIdToken, HttpClient.HttpClient)
-  implements IOrganizationSites {
+export class OrganizationSitesImpl
+  extends implementing(appGithubPagesModules.OrganizationSites).uses(appGithubPagesModules.GithubActionsIdToken, HttpClient.HttpClient)
+  implements IOrganizationSites
+{
   *publish(input: {
     readonly server: OrganizationServer;
     readonly idTokenRequest: IdTokenRequest;
@@ -54,20 +55,31 @@ export class OrganizationSitesImpl extends implementing(appGithubPagesModules.Or
     const uploadUrl = yield* this.call({ server, idTokenRequest, path: PIPELINE_SITES.archiveUploadUrl, args: {}, answer: UploadUrlAnswer });
     if (uploadUrl.status === "refused") return yield* Effect.fail(this.refusal({ server, doing: "a place to upload the site", reason: uploadUrl.reason }));
     const storageId = yield* this.upload({ server, uploadUrl: uploadUrl.uploadUrl, archive: input.archive });
-    const published = yield* this.call({ server, idTokenRequest, path: PIPELINE_SITES.publish, args: { archive: storageId, message: input.message }, answer: PublishAnswer });
+    const published = yield* this.call({
+      server,
+      idTokenRequest,
+      path: PIPELINE_SITES.publish,
+      args: { archive: storageId, message: input.message },
+      answer: PublishAnswer,
+    });
     if (published.status === "refused") return yield* Effect.fail(this.refusal({ server, doing: "publishing the site", reason: published.reason }));
     return published.revision;
   }
 
-  *publication(input: { readonly server: OrganizationServer; readonly idTokenRequest: IdTokenRequest; readonly revision: string }): EffectGen<SitePublication, string> {
+  *publication(input: {
+    readonly server: OrganizationServer;
+    readonly idTokenRequest: IdTokenRequest;
+    readonly revision: string;
+  }): EffectGen<SitePublication, string> {
     const { server, idTokenRequest, revision } = input;
     const publication = yield* this.call({ server, idTokenRequest, path: PIPELINE_SITES.publication, args: { revision }, answer: PublicationAnswer });
-    if (publication.status === "refused") return yield* Effect.fail(this.refusal({ server, doing: `whether GitHub Pages serves ${revision}`, reason: publication.reason }));
+    if (publication.status === "refused")
+      return yield* Effect.fail(this.refusal({ server, doing: `whether GitHub Pages serves ${revision}`, reason: publication.reason }));
     return publication;
   }
 
   /** Each call gets a fresh ID token for the organization's server, since one lasts minutes and a build can take ten. */
-  private *call<S extends Schema.Top & { readonly DecodingServices: never }>(input: {
+  private *call<S extends AnswerSchema>(input: {
     readonly server: OrganizationServer;
     readonly idTokenRequest: IdTokenRequest;
     readonly path: string;
@@ -87,26 +99,30 @@ export class OrganizationSitesImpl extends implementing(appGithubPagesModules.Or
       HttpClientRequest.bodyJson(args),
       Effect.mapError(() => `Cannot encode the request to ${what}`),
     );
-    const response = yield* this.getDependency(HttpClient.HttpClient).execute(request).pipe(
-      Effect.provideService(FetchHttpClient.RequestInit, { redirect: "manual" }),
-      Effect.mapError(() => `Cannot reach ${what}`),
-    );
+    const response = yield* this.getDependency(HttpClient.HttpClient)
+      .execute(request)
+      .pipe(
+        Effect.provideService(FetchHttpClient.RequestInit, { redirect: "manual" }),
+        Effect.mapError(() => `Cannot reach ${what}`),
+      );
     if (response.status !== 200) {
       const rejection = `${what} answered HTTP ${response.status}`;
       // The statuses the server's CI gate refuses a job with, saying why in the body.
       if (![400, 401, 403].includes(response.status)) return yield* Effect.fail(rejection);
-      const { reason } = yield* pipe(
-        response.json,
-        Effect.mapError(() => `${rejection} with a body that is not JSON`),
-        Effect.flatMap(flow(Schema.decodeUnknownEffect(Refused), Effect.mapError(() => `${rejection} in a shape this abstract doesn't read`))),
-      );
+      const { reason } = yield* decodeJsonBody({
+        response,
+        schema: Refused,
+        notJson: `${rejection} with a body that is not JSON`,
+        wrongShape: () => `${rejection} in a shape this abstract doesn't read`,
+      });
       return yield* Effect.fail(`${rejection}: ${reason}`);
     }
-    return yield* pipe(
-      response.json,
-      Effect.mapError(() => `${what} answered a body that is not JSON`),
-      Effect.flatMap(flow(Schema.decodeUnknownEffect(answer), Effect.mapError(() => `${what} answered in a shape this abstract doesn't read`))),
-    );
+    return yield* decodeJsonBody({
+      response,
+      schema: answer,
+      notJson: `${what} answered a body that is not JSON`,
+      wrongShape: () => `${what} answered in a shape this abstract doesn't read`,
+    });
   }
 
   /** The upload address is the server's one-time grant to store one file, so the request carries no token. */
@@ -122,11 +138,12 @@ export class OrganizationSitesImpl extends implementing(appGithubPagesModules.Or
     if (response.status !== 200) {
       return yield* Effect.fail(`Uploading ${what} answered HTTP ${response.status}`);
     }
-    const uploaded = yield* pipe(
-      response.json,
-      Effect.mapError(() => `Uploading ${what} answered a body that is not JSON`),
-      Effect.flatMap(flow(Schema.decodeUnknownEffect(UploadedFile), Effect.mapError(() => `Uploading ${what} answered no storage id`))),
-    );
+    const uploaded = yield* decodeJsonBody({
+      response,
+      schema: UploadedFile,
+      notJson: `Uploading ${what} answered a body that is not JSON`,
+      wrongShape: () => `Uploading ${what} answered no storage id`,
+    });
     return uploaded.storageId;
   }
 

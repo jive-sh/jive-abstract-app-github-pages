@@ -21,14 +21,17 @@ export enum AppGithubPagesModules {
   Scaffold = "Scaffold",
 }
 
-export const appGithubPagesModules = interfaces<AppGithubPagesModules, {
-  Package: IPackage;
-  Site: ISite;
-  HttpsProbe: IHttpsProbe;
-  GithubActionsIdToken: IGithubActionsIdToken;
-  ConvexFunctions: IConvexFunctions;
-  OrganizationDirectory: IOrganizationDirectory;
-  OrganizationSites: IOrganizationSites;
-  Deployer: IDeployer;
-  Scaffold: IScaffold;
-}>(AppGithubPagesModules);
+export const appGithubPagesModules = interfaces<
+  AppGithubPagesModules,
+  {
+    Package: IPackage;
+    Site: ISite;
+    HttpsProbe: IHttpsProbe;
+    GithubActionsIdToken: IGithubActionsIdToken;
+    ConvexFunctions: IConvexFunctions;
+    OrganizationDirectory: IOrganizationDirectory;
+    OrganizationSites: IOrganizationSites;
+    Deployer: IDeployer;
+    Scaffold: IScaffold;
+  }
+>(AppGithubPagesModules);

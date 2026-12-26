@@ -2,7 +2,7 @@
   "$schema": "./package.schema.json",
   "license": "MIT",
   "name": "jive-abstract-app-github-pages",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "description": "Jive abstract for static sites served by GitHub Pages: builds the site, then has its Jive organization's server publish it to the repository's gh-pages branch, with its custom domain, and waits until GitHub Pages serves it",
   "type": "module",
   "peerDependencies": {
@@ -15,7 +15,7 @@
     "convex": "1.51.1",
     "effective-modules": "0.3.1-effect4",
     "fflate": "0.8.3",
-    "jive-abstract-library": "0.16.0",
+    "jive-abstract-library": "0.19.0",
     "modern-tar": "0.8.7"
   },
   "devDependencies": {
@@ -26,7 +26,7 @@
   "scripts": {
     "jive:cicd:get-config": "jive-library cicd get-config",
     "jive:cicd:build": "jive-library cicd build",
-    "jive:cicd:audit": "tsc --noEmit -p tsconfig.json && bun test",
+    "jive:cicd:audit": "jive-library cicd audit",
     "jive:cicd:deploy:plan": "jive-library cicd deploy-plan",
     "jive:cicd:upload-artifacts": "jive-library cicd upload-artifacts",
     "jive:cicd:deploy": "jive-library cicd deploy",
@@ -53,7 +53,8 @@
     "library": {
       "daemons": [],
       "copy": [
-        "README.md"
+        "README.md",
+        "tsconfig.json"
       ],
       "provisionWithJive": null
     }

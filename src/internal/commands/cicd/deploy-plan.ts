@@ -9,8 +9,8 @@ export const deployPlan = makeDeployPlanCommand(
   "plan a deploy to the URL GitHub Pages serves this site at",
   function* ({ environment, context }) {
     const { jive } = yield* (yield* appGithubPagesModules.Package).load();
-    const target = siteDeployTarget(jive.cicd);
-    if (Option.isNone(target) || target.value.environment !== environment) {
+    const maybeTarget = siteDeployTarget(jive.cicd);
+    if (Option.isNone(maybeTarget) || maybeTarget.value.environment !== environment) {
       return yield* Effect.fail(`"${environment}" is not the environment this package deploys its site to`);
     }
     const { domain } = jive[ABSTRACT_KEY];
