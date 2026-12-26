@@ -1,11 +1,12 @@
-import { Effect, Redacted, Schema, pipe } from "effect";
+import { Array as Arr, Effect, Option, Record, Redacted, Result, Schema, pipe } from "effect";
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
 import { implementing, type EffectGen } from "effective-modules";
 import { type AnswerSchema, decodeJsonBody } from "../../common/server-answer";
 import { appGithubPagesModules } from "../index";
 import type { IdTokenRequest } from "../github-actions-id-token/interface";
 import type { OrganizationServer } from "../organization-directory/interface";
-import type { IOrganizationSites, SitePublication } from "./interface";
+import { validatePagesBranch, validatePagesRepository } from "../pages-branch-publisher/validation";
+import type { IOrganizationSites, PagesDeployGrant, SitePublication } from "./interface";
 
 /**
  * The audience an organization's server trusts a GitHub Actions ID token for, so a token made for one organization's
@@ -13,12 +14,18 @@ import type { IOrganizationSites, SitePublication } from "./interface";
  */
 export const organizationServerAudience = (organization: string): string => `jive-organization:${organization}`;
 
-/** The organization server's Pages routes for deploy jobs of Jive's shared pipeline. */
-export const PIPELINE_SITES = {
-  archiveUploadUrl: "/ci/pages/archive-upload-url",
-  publish: "/ci/pages/publish",
-  publication: "/ci/pages/publication",
+/** Generic CI connector routes on the organization's Convex HTTP Actions host. */
+export const CONNECTOR_ROUTES = {
+  discover: "/ci/connectors/discover",
+  issue: "/ci/connectors/issue",
+  call: "/ci/connectors/call",
 } as const;
+
+export const STATIC_SITE_PROVIDER = "static-site-host";
+export const SITE_RESOURCE_TYPE = "site";
+export const SITE_PUBLISH_PERMISSION = "publish";
+export const SITES_MODULE = "sites";
+export const PUBLICATION_FUNCTION = "publication";
 
 function httpActionsOrigin(url: string): string {
   const parsed = new URL(url);
@@ -29,52 +36,260 @@ function httpActionsOrigin(url: string): string {
   return parsed.origin;
 }
 
-const Refused = Schema.Struct({ status: Schema.Literal("refused"), reason: Schema.String });
-const UploadUrlAnswer = Schema.Union([Schema.Struct({ status: Schema.Literal("ready"), uploadUrl: Schema.NonEmptyString }), Refused]);
-const PublishAnswer = Schema.Union([Schema.Struct({ status: Schema.Literal("published"), revision: Schema.NonEmptyString }), Refused]);
+const Refused = Schema.Struct({
+  status: Schema.Literal("refused"),
+  reason: Schema.String,
+});
+
+const EnabledResource = Schema.Struct({
+  provider: Schema.NonEmptyString,
+  resourceType: Schema.NonEmptyString,
+});
+
+const DiscoveredConnection = Schema.Struct({
+  connectionId: Schema.NonEmptyString,
+  enabled: Schema.Array(EnabledResource),
+});
+
+const DiscoveredResourceType = Schema.Struct({
+  name: Schema.NonEmptyString,
+  module: Schema.String,
+});
+
+const DiscoveredProvider = Schema.Struct({
+  provider: Schema.NonEmptyString,
+  resourceTypes: Schema.Array(DiscoveredResourceType),
+});
+
+const DiscoveredConnector = Schema.Struct({
+  providers: Schema.Array(DiscoveredProvider),
+  connections: Schema.Array(DiscoveredConnection),
+});
+
+const ProviderDefault = Schema.Struct({
+  connectionId: Schema.NonEmptyString,
+});
+
+const DiscoveredBinding = Schema.Struct({
+  scopeKind: Schema.Literals(["repository", "workflow"]),
+  scopeId: Schema.NonEmptyString,
+  provider: Schema.NonEmptyString,
+  resource: Schema.OptionFromOptionalKey(Schema.NonEmptyString),
+  connectionId: Schema.NonEmptyString,
+});
+
+const DiscoveredCatalog = Schema.Struct({
+  status: Schema.Literal("discovered"),
+  connectors: Schema.Array(DiscoveredConnector),
+  defaults: Schema.Record(Schema.String, ProviderDefault),
+  bindings: Schema.Array(DiscoveredBinding),
+});
+type DiscoveredCatalog = typeof DiscoveredCatalog.Type;
+
+const DiscoverAnswer = Schema.Union([DiscoveredCatalog, Refused]);
+
+const IssueAnswer = Schema.Union([
+  Schema.Struct({
+    status: Schema.Literal("issued"),
+    variables: Schema.Struct({
+      GITHUB_PAGES_DEPLOY_KEY: Schema.NonEmptyString,
+      GITHUB_PAGES_REPOSITORY: Schema.NonEmptyString,
+      GITHUB_PAGES_BRANCH: Schema.NonEmptyString,
+    }),
+    expiresAt: Schema.Finite,
+  }),
+  Refused,
+]);
+
 const PublicationAnswer = Schema.Union([
   Schema.Struct({ status: Schema.Literal("building") }),
   Schema.Struct({ status: Schema.Literal("served") }),
   Schema.Struct({ status: Schema.Literal("failed"), reason: Schema.String }),
+  Schema.Struct({ status: Schema.Literal("missing") }),
   Refused,
 ]);
-/** The organization server's answer after it stores the archive and binds it to the repository. */
-const UploadedFile = Schema.Struct({ storageId: Schema.NonEmptyString });
+
+interface ResolvedSiteConnection {
+  readonly connection: string;
+  readonly module: string;
+}
+
+/**
+ * Resolves the organization's `static-site-host.site` connection from `/ci/connectors/discover` using the server's
+ * precedence: repository binding, then provider default, then the sole active `static-site-host.site` connection.
+ */
+function resolveSiteConnection(input: { readonly organization: string; readonly catalog: DiscoveredCatalog }): Result.Result<ResolvedSiteConnection, string> {
+  const { organization, catalog } = input;
+  const active = new Map<string, ResolvedSiteConnection>();
+  for (const connector of catalog.connectors) {
+    const maybeSiteType = pipe(
+      Arr.findFirst(connector.providers, ({ provider }) => provider === STATIC_SITE_PROVIDER),
+      Option.flatMap(({ resourceTypes }) => Arr.findFirst(resourceTypes, ({ name }) => name === SITE_RESOURCE_TYPE)),
+    );
+    if (Option.isNone(maybeSiteType)) continue;
+    const module = maybeSiteType.value.module.length > 0 ? maybeSiteType.value.module : SITES_MODULE;
+    for (const connection of connector.connections) {
+      const enabledForSites =
+        connection.enabled.length === 0 ||
+        connection.enabled.some(({ provider, resourceType }) => provider === STATIC_SITE_PROVIDER && resourceType === SITE_RESOURCE_TYPE);
+      if (enabledForSites) {
+        active.set(connection.connectionId, {
+          connection: connection.connectionId,
+          module,
+        });
+      }
+    }
+  }
+
+  const repositoryBindings = catalog.bindings
+    .filter(
+      (binding) =>
+        binding.scopeKind === "repository" &&
+        binding.provider === STATIC_SITE_PROVIDER &&
+        (Option.isNone(binding.resource) || Option.contains(binding.resource, SITE_RESOURCE_TYPE)),
+    )
+    .sort((left, right) => {
+      const leftExact = Option.contains(left.resource, SITE_RESOURCE_TYPE) ? 0 : 1;
+      const rightExact = Option.contains(right.resource, SITE_RESOURCE_TYPE) ? 0 : 1;
+      return leftExact - rightExact;
+    });
+
+  const maybeFirstBinding = Arr.head(repositoryBindings);
+  if (Option.isSome(maybeFirstBinding)) {
+    const maybeBound = Option.fromUndefinedOr(active.get(maybeFirstBinding.value.connectionId));
+    return Option.isSome(maybeBound)
+      ? Result.succeed(maybeBound.value)
+      : Result.fail(
+          `${organization}'s server binds ${maybeFirstBinding.value.connectionId} for ${STATIC_SITE_PROVIDER}.${SITE_RESOURCE_TYPE}, but it is not an active site connection`,
+        );
+  }
+
+  const maybeDefault = pipe(
+    Record.get(catalog.defaults, STATIC_SITE_PROVIDER),
+    Option.flatMap(({ connectionId }) => Option.fromUndefinedOr(active.get(connectionId))),
+  );
+  if (Option.isSome(maybeDefault)) return Result.succeed(maybeDefault.value);
+
+  const candidates = [...active.values()];
+  if (candidates.length === 1) return Result.succeed(Option.getOrThrow(Arr.head(candidates)));
+  if (candidates.length > 1) {
+    return Result.fail(`${organization}'s server has multiple active ${STATIC_SITE_PROVIDER} connections; configure a default or repository binding`);
+  }
+  return Result.fail(`${organization}'s server has no active ${STATIC_SITE_PROVIDER} connection for publishing sites`);
+}
 
 export class OrganizationSitesImpl
   extends implementing(appGithubPagesModules.OrganizationSites).uses(appGithubPagesModules.GithubActionsIdToken, HttpClient.HttpClient)
   implements IOrganizationSites
 {
-  *publish(input: {
+  *issueDeployKey(input: {
     readonly server: OrganizationServer;
     readonly idTokenRequest: IdTokenRequest;
-    readonly archive: Uint8Array;
-    readonly message: string;
-  }): EffectGen<string, string> {
+    readonly repository: string;
+  }): EffectGen<PagesDeployGrant, string> {
     const { server, idTokenRequest } = input;
-    const uploadUrl = yield* this.call({ server, idTokenRequest, path: PIPELINE_SITES.archiveUploadUrl, args: {}, answer: UploadUrlAnswer });
-    if (uploadUrl.status === "refused") return yield* Effect.fail(this.refusal({ server, doing: "a place to upload the site", reason: uploadUrl.reason }));
-    const storageId = yield* this.upload({ server, uploadUrl: uploadUrl.uploadUrl, archive: input.archive });
-    const published = yield* this.call({
+    const expectedRepository = yield* Effect.fromResult(validatePagesRepository(input.repository));
+    const discovered = yield* this.call({
       server,
       idTokenRequest,
-      path: PIPELINE_SITES.publish,
-      args: { archive: storageId, message: input.message },
-      answer: PublishAnswer,
+      path: CONNECTOR_ROUTES.discover,
+      args: {},
+      answer: DiscoverAnswer,
     });
-    if (published.status === "refused") return yield* Effect.fail(this.refusal({ server, doing: "publishing the site", reason: published.reason }));
-    return published.revision;
+    if (discovered.status === "refused") {
+      return yield* Effect.fail(
+        this.refusal({
+          server,
+          doing: "discovering the site connection",
+          reason: discovered.reason,
+        }),
+      );
+    }
+    const resolved = yield* Effect.fromResult(
+      resolveSiteConnection({
+        organization: server.organization,
+        catalog: discovered,
+      }),
+    );
+
+    const issued = yield* this.call({
+      server,
+      idTokenRequest,
+      path: CONNECTOR_ROUTES.issue,
+      args: {
+        connection: resolved.connection,
+        grant: {
+          resourceType: SITE_RESOURCE_TYPE,
+          instance: expectedRepository,
+          permission: SITE_PUBLISH_PERMISSION,
+        },
+      },
+      answer: IssueAnswer,
+    });
+    if (issued.status === "refused") {
+      return yield* Effect.fail(
+        this.refusal({
+          server,
+          doing: "issuing a GitHub Pages deploy key",
+          reason: issued.reason,
+        }),
+      );
+    }
+
+    const deployKey = Redacted.make(issued.variables.GITHUB_PAGES_DEPLOY_KEY);
+    const issuedRepository = yield* Effect.fromResult(validatePagesRepository(issued.variables.GITHUB_PAGES_REPOSITORY));
+    if (issuedRepository.toLowerCase() !== expectedRepository.toLowerCase()) {
+      return yield* Effect.fail(`${server.organization}'s server issued a deploy key for "${issuedRepository}", not "${expectedRepository}"`);
+    }
+    const branch = yield* Effect.fromResult(
+      validatePagesBranch({
+        branch: issued.variables.GITHUB_PAGES_BRANCH,
+        maybeSourceBranch: Option.none(),
+      }),
+    );
+    return {
+      connection: resolved.connection,
+      module: resolved.module,
+      deployKey,
+      repository: issuedRepository,
+      branch,
+      expiresAt: issued.expiresAt,
+    };
   }
 
   *publication(input: {
     readonly server: OrganizationServer;
     readonly idTokenRequest: IdTokenRequest;
+    readonly connection: string;
+    readonly module: string;
+    readonly repository: string;
     readonly revision: string;
   }): EffectGen<SitePublication, string> {
-    const { server, idTokenRequest, revision } = input;
-    const publication = yield* this.call({ server, idTokenRequest, path: PIPELINE_SITES.publication, args: { revision }, answer: PublicationAnswer });
-    if (publication.status === "refused")
-      return yield* Effect.fail(this.refusal({ server, doing: `whether GitHub Pages serves ${revision}`, reason: publication.reason }));
+    const { server, idTokenRequest, connection, module, repository, revision } = input;
+    const publication = yield* this.call({
+      server,
+      idTokenRequest,
+      path: CONNECTOR_ROUTES.call,
+      args: {
+        connection,
+        module,
+        function: PUBLICATION_FUNCTION,
+        args: { id: repository, revision },
+      },
+      answer: PublicationAnswer,
+    });
+    if (publication.status === "refused") {
+      return yield* Effect.fail(
+        this.refusal({
+          server,
+          doing: `whether GitHub Pages serves ${revision}`,
+          reason: publication.reason,
+        }),
+      );
+    }
+    if (publication.status === "missing") {
+      return yield* Effect.fail(`${server.organization}'s server reports no GitHub Pages site for ${repository}`);
+    }
     return publication;
   }
 
@@ -92,7 +307,10 @@ export class OrganizationSitesImpl
       try: () => httpActionsOrigin(server.url),
       catch: () => `Cannot find the HTTP Actions address for ${server.organization}'s server from its recorded URL`,
     });
-    const bearer = yield* GithubActionsIdToken.issue({ request: idTokenRequest, audience: organizationServerAudience(server.organization) });
+    const bearer = yield* GithubActionsIdToken.issue({
+      request: idTokenRequest,
+      audience: organizationServerAudience(server.organization),
+    });
     const what = `${path} on ${origin}`;
     const request = yield* HttpClientRequest.post(new URL(path, origin)).pipe(
       HttpClientRequest.bearerToken(Redacted.value(bearer)),
@@ -102,7 +320,9 @@ export class OrganizationSitesImpl
     const response = yield* this.getDependency(HttpClient.HttpClient)
       .execute(request)
       .pipe(
-        Effect.provideService(FetchHttpClient.RequestInit, { redirect: "manual" }),
+        Effect.provideService(FetchHttpClient.RequestInit, {
+          redirect: "manual",
+        }),
         Effect.mapError(() => `Cannot reach ${what}`),
       );
     if (response.status !== 200) {
@@ -123,28 +343,6 @@ export class OrganizationSitesImpl
       notJson: `${what} answered a body that is not JSON`,
       wrongShape: () => `${what} answered in a shape this abstract doesn't read`,
     });
-  }
-
-  /** The upload address is the server's one-time grant to store one file, so the request carries no token. */
-  private *upload(input: { readonly server: OrganizationServer; readonly uploadUrl: string; readonly archive: Uint8Array }): EffectGen<string, string> {
-    const what = `the site's archive (${input.archive.byteLength} bytes) to ${input.server.organization}'s server`;
-    const response = yield* pipe(
-      HttpClientRequest.post(input.uploadUrl),
-      HttpClientRequest.bodyUint8Array(input.archive, "application/gzip"),
-      (request) => this.getDependency(HttpClient.HttpClient).execute(request),
-      Effect.provideService(FetchHttpClient.RequestInit, { redirect: "manual" }),
-      Effect.mapError(() => `Cannot upload ${what}`),
-    );
-    if (response.status !== 200) {
-      return yield* Effect.fail(`Uploading ${what} answered HTTP ${response.status}`);
-    }
-    const uploaded = yield* decodeJsonBody({
-      response,
-      schema: UploadedFile,
-      notJson: `Uploading ${what} answered a body that is not JSON`,
-      wrongShape: () => `Uploading ${what} answered no storage id`,
-    });
-    return uploaded.storageId;
   }
 
   private refusal(input: { readonly server: OrganizationServer; readonly doing: string; readonly reason: string }): string {

@@ -6,6 +6,7 @@ import type { IHttpsProbe } from "./https-probe/interface";
 import type { IOrganizationDirectory } from "./organization-directory/interface";
 import type { IOrganizationSites } from "./organization-sites/interface";
 import type { IPackage } from "./package/interface";
+import type { IPagesBranchPublisher } from "./pages-branch-publisher/interface";
 import type { IScaffold } from "./scaffold/interface";
 import type { ISite } from "./site/interface";
 
@@ -17,6 +18,7 @@ export enum AppGithubPagesModules {
   ConvexFunctions = "ConvexFunctions",
   OrganizationDirectory = "OrganizationDirectory",
   OrganizationSites = "OrganizationSites",
+  PagesBranchPublisher = "PagesBranchPublisher",
   Deployer = "Deployer",
   Scaffold = "Scaffold",
 }
@@ -31,6 +33,7 @@ export const appGithubPagesModules = interfaces<
     ConvexFunctions: IConvexFunctions;
     OrganizationDirectory: IOrganizationDirectory;
     OrganizationSites: IOrganizationSites;
+    PagesBranchPublisher: IPagesBranchPublisher;
     Deployer: IDeployer;
     Scaffold: IScaffold;
   }

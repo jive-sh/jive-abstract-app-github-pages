@@ -1,6 +1,5 @@
 import { Duration, Effect, Option } from "effect";
 import { implementing, type EffectGen } from "effective-modules";
-import { PUBLISHING_BRANCH } from "../../common/constants";
 import { ABSTRACT_KEY, siteDeployTarget } from "../../public/manifest";
 import { appGithubPagesModules } from "../index";
 import type { IdTokenRequest } from "../github-actions-id-token/interface";
@@ -18,11 +17,12 @@ export class DeployerImpl
     appGithubPagesModules.Site,
     appGithubPagesModules.OrganizationDirectory,
     appGithubPagesModules.OrganizationSites,
+    appGithubPagesModules.PagesBranchPublisher,
   )
   implements IDeployer
 {
   *deploy(input: DeployInput): EffectGen<void, string> {
-    const { Package, Site, OrganizationDirectory, OrganizationSites } = this.dependencies;
+    const { Package, Site, OrganizationDirectory, OrganizationSites, PagesBranchPublisher } = this.dependencies;
     const { context, environment, idTokenRequest } = input;
     const packageJson = yield* Package.load();
     const config = packageJson.jive[ABSTRACT_KEY];
@@ -33,23 +33,42 @@ export class DeployerImpl
       );
     }
     yield* Site.check(config);
-    const archive = yield* Site.archive(config);
+    const files = yield* Site.files(config);
 
     const { owner, name } = context.repository;
     const repositoryName = `${owner}/${name}`;
     // Jive names an organization bound to a GitHub owner after that owner, and its server checks the same binding.
-    const server = yield* OrganizationDirectory.serverOf({ organization: owner, idTokenRequest });
-    yield* Effect.log(
-      `Having ${server.organization}'s server publish ${config.outputDir} to ${repositoryName}'s ${PUBLISHING_BRANCH} branch for ${environment}`,
-    );
-    const revision = yield* OrganizationSites.publish({
+    const server = yield* OrganizationDirectory.serverOf({
+      organization: owner,
+      idTokenRequest,
+    });
+    yield* Effect.log(`Requesting a GitHub Pages deploy key for ${repositoryName} from ${server.organization}'s server`);
+    const grant = yield* OrganizationSites.issueDeployKey({
       server,
       idTokenRequest,
-      archive,
+      repository: repositoryName,
+    });
+
+    yield* Effect.log(`Pushing ${config.outputDir} (${files.length} files) to ${grant.repository}'s ${grant.branch} branch for ${environment}`);
+    const revision = yield* PagesBranchPublisher.publish({
+      outputDir: config.outputDir,
+      files,
+      repository: grant.repository,
+      branch: grant.branch,
+      sourceBranch: context.sourceBranch,
+      deployKey: grant.deployKey,
       message: `Deploy ${repositoryName}@${context.sourceCommitSha} to ${environment}`,
     });
-    yield* Effect.log(`${PUBLISHING_BRANCH} holds the site at ${revision}; waiting for GitHub Pages to serve it`);
-    const publication = yield* this.awaitPublication({ server, idTokenRequest, revision });
+
+    yield* Effect.log(`${grant.branch} holds the site at ${revision}; waiting for GitHub Pages to serve it`);
+    const publication = yield* this.awaitPublication({
+      server,
+      idTokenRequest,
+      connection: grant.connection,
+      module: grant.module,
+      repository: grant.repository,
+      revision,
+    });
     if (publication.status === "failed") return yield* Effect.fail(`GitHub Pages could not build ${revision}: ${publication.reason}`);
     yield* Effect.log(`GitHub Pages serves ${revision}`);
   }
@@ -58,6 +77,9 @@ export class DeployerImpl
   private *awaitPublication(input: {
     readonly server: OrganizationServer;
     readonly idTokenRequest: IdTokenRequest;
+    readonly connection: string;
+    readonly module: string;
+    readonly repository: string;
     readonly revision: string;
   }): EffectGen<SitePublication, string> {
     const { OrganizationSites } = this.dependencies;

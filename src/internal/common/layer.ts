@@ -9,6 +9,7 @@ import { HttpsProbeImpl } from "../modules/https-probe/impl";
 import { OrganizationDirectoryImpl } from "../modules/organization-directory/impl";
 import { OrganizationSitesImpl } from "../modules/organization-sites/impl";
 import { PackageImpl } from "../modules/package/impl";
+import { PagesBranchPublisherImpl } from "../modules/pages-branch-publisher/impl";
 import { ScaffoldImpl } from "../modules/scaffold/impl";
 import { SiteImpl } from "../modules/site/impl";
 
@@ -16,6 +17,7 @@ import { SiteImpl } from "../modules/site/impl";
 export const layerLive = pipe(
   DeployerImpl.Layer,
   Layer.provideMerge(ScaffoldImpl.Layer),
+  Layer.provideMerge(PagesBranchPublisherImpl.Layer),
   Layer.provideMerge(OrganizationSitesImpl.Layer),
   Layer.provideMerge(OrganizationDirectoryImpl.Layer),
   Layer.provideMerge(ConvexFunctionsImpl.Layer),

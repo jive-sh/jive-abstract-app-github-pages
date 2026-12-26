@@ -28,7 +28,9 @@ function lines(...text: ReadonlyArray<string>): string {
  * The site block as package.json holds it. A domain is written as it was given: every hook checks it and says what is
  * wrong with it, so the scaffold doesn't check it as well.
  */
-const encodeSite = Schema.encodeSync(AppGithubPagesSchema, { disableChecks: true });
+const encodeSite = Schema.encodeSync(AppGithubPagesSchema, {
+  disableChecks: true,
+});
 
 /** The hook each `jive:cicd:*` script runs: the script's name after the prefix, with `deploy:plan` as `deploy-plan`. */
 function hookCommand(script: (typeof REQUIRED_SCRIPTS)[number]): string {
@@ -37,7 +39,7 @@ function hookCommand(script: (typeof REQUIRED_SCRIPTS)[number]): string {
 
 /**
  * Jive's standard caller. It grants only what the shared pipeline's jobs get, the checkout's `contents: read` and
- * `id-token: write`: the organization's server publishes the site, judging the deploy job by its ID token.
+ * `id-token: write`: the organization's server verifies the deploy job's ID token and issues an ephemeral deploy key.
  */
 const PIPELINE_YML = lines(
   "name: CI/CD Pipeline",
@@ -51,8 +53,8 @@ const PIPELINE_YML = lines(
   "  push:",
   "  workflow_dispatch:",
   "",
-  "# The shared pipeline's jobs get an ID token and the checkout's read, nothing more. The organization's server decides",
-  "# from the deploy job's ID token that it may publish this repository's site, and its GitHub Pages connector writes gh-pages.",
+  "# The shared pipeline's jobs get an ID token and the checkout's read, nothing more. The organization's server verifies",
+  "# the deploy job's ID token and its GitHub connector issues an ephemeral single-repository SSH deploy key for gh-pages.",
   "permissions:",
   "  contents: read",
   "  id-token: write",
@@ -71,7 +73,10 @@ const GITIGNORE = lines("node_modules", "dist", ".DS_Store", "package.schema.jso
  * this is here because the audit fails its first script without it. It extends this package's own tsconfig.json, which
  * extends jive-abstract-library's: an isolated install lets a site reach only the packages it depends on itself.
  */
-const TSCONFIG = json({ extends: `${ABSTRACT_PACKAGE_NAME}/tsconfig.json`, compilerOptions: { lib: ["ESNext", "DOM", "DOM.Iterable"] } });
+const TSCONFIG = json({
+  extends: `${ABSTRACT_PACKAGE_NAME}/tsconfig.json`,
+  compilerOptions: { lib: ["ESNext", "DOM", "DOM.Iterable"] },
+});
 
 function indexHtml(input: ScaffoldInput): string {
   return lines(
@@ -108,8 +113,8 @@ function readme(input: ScaffoldInput): string {
     '- In a Bun workspace with isolated installs, Bun\'s default there, add `"preserveSymlinks": false` to the',
     "  `compilerOptions` in `tsconfig.json`. The audit says so when a site with TypeScript needs it.",
     "- The repository's GitHub Pages source must be the `gh-pages` branch at `/`; the first deploy says so if it is not.",
-    "- The deploy needs no secret: the server of the repository's Jive organization publishes the site with its GitHub",
-    "  Pages connector, for this repository's own deploy job on `main` only.",
+    "- The deploy needs no secret: the server of the repository's Jive organization issues an ephemeral single-repository",
+    "  deploy key through its GitHub connector for this repository's own deploy job on `main` only.",
   );
 }
 
@@ -128,15 +133,27 @@ export function scaffoldFiles(input: ScaffoldInput): ScaffoldFiles {
         dev: `${CLI_CMD_NAME} dev`,
       },
       // The shared tsconfig.json names Bun's types. TypeScript itself comes with the abstract.
-      devDependencies: { "@types/bun": "^1.3.14", [ABSTRACT_PACKAGE_NAME]: `^${input.abstractVersion}` },
+      devDependencies: {
+        "@types/bun": "^1.3.14",
+        [ABSTRACT_PACKAGE_NAME]: `^${input.abstractVersion}`,
+      },
       jive: {
         cicd: {
-          deploy: { verb: "Deploy to", branches: { main: ["Production"] }, previews: false, sequentially: true },
+          deploy: {
+            verb: "Deploy to",
+            branches: { main: ["Production"] },
+            previews: false,
+            sequentially: true,
+          },
           runsOnPullRequests: true,
           runsOn: "ubuntu-latest",
           requiredSecrets: [],
         },
-        [ABSTRACT_KEY]: encodeSite({ buildScript: "build", outputDir: "dist", domain: input.domain }),
+        [ABSTRACT_KEY]: encodeSite({
+          buildScript: "build",
+          outputDir: "dist",
+          domain: input.domain,
+        }),
       },
     }),
     ".gitignore": GITIGNORE,
