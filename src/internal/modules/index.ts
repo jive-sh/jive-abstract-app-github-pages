@@ -1,9 +1,6 @@
 import { interfaces } from "effective-modules";
-import type { IConvexFunctions } from "./convex-functions/interface";
 import type { IDeployer } from "./deployer/interface";
-import type { IGithubActionsIdToken } from "./github-actions-id-token/interface";
 import type { IHttpsProbe } from "./https-probe/interface";
-import type { IOrganizationDirectory } from "./organization-directory/interface";
 import type { IOrganizationSites } from "./organization-sites/interface";
 import type { IPackage } from "./package/interface";
 import type { IPagesBranchPublisher } from "./pages-branch-publisher/interface";
@@ -14,9 +11,6 @@ export enum AppGithubPagesModules {
   Package = "Package",
   Site = "Site",
   HttpsProbe = "HttpsProbe",
-  GithubActionsIdToken = "GithubActionsIdToken",
-  ConvexFunctions = "ConvexFunctions",
-  OrganizationDirectory = "OrganizationDirectory",
   OrganizationSites = "OrganizationSites",
   PagesBranchPublisher = "PagesBranchPublisher",
   Deployer = "Deployer",
@@ -29,9 +23,6 @@ export const appGithubPagesModules = interfaces<
     Package: IPackage;
     Site: ISite;
     HttpsProbe: IHttpsProbe;
-    GithubActionsIdToken: IGithubActionsIdToken;
-    ConvexFunctions: IConvexFunctions;
-    OrganizationDirectory: IOrganizationDirectory;
     OrganizationSites: IOrganizationSites;
     PagesBranchPublisher: IPagesBranchPublisher;
     Deployer: IDeployer;

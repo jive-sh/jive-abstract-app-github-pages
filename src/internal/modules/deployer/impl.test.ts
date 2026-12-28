@@ -1,18 +1,13 @@
 import { afterAll, describe, expect, test as buntest } from "bun:test";
 import { BunFileSystem } from "@effect/platform-bun";
 import { Array as Arr, Duration, Effect, Fiber, Layer, Option, Redacted, Result, Schema, pipe } from "effect";
-import { FetchHttpClient } from "effect/http";
 import { TestClock } from "effect/testing";
 import { effunct, type EffectGen } from "effective-modules";
-import { OSPlatformImpl, type PipelineContext } from "jive-abstract-library";
+import { OSPlatform, OSPlatformImpl, type PipelineContext } from "jive-abstract-library";
 import { mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { GithubActionsIdTokenImpl } from "../github-actions-id-token/impl";
-import type { IdTokenRequest } from "../github-actions-id-token/interface";
 import { AppGithubPagesModules, appGithubPagesModules } from "../index";
-import { OrganizationDirectoryImpl } from "../organization-directory/impl";
-import type { OrganizationServer } from "../organization-directory/interface";
-import { CONNECTOR_ROUTES, OrganizationSitesImpl } from "../organization-sites/impl";
+import { makeOrganizationSitesLayer, OrganizationSitesImpl } from "../organization-sites/impl";
 import type { PagesDeployGrant, SitePublication } from "../organization-sites/interface";
 import { PackageImpl } from "../package/impl";
 import { PagesBranchPublisherImpl, makePagesBranchPublisherLayer } from "../pages-branch-publisher/impl";
@@ -20,11 +15,6 @@ import type { PublishBranchInput } from "../pages-branch-publisher/interface";
 import { SiteImpl } from "../site/impl";
 import { PackageJsonSchema, type PackageJson } from "../../public/manifest";
 import { BUILD_POLL_INTERVAL, BUILD_TIMEOUT, DeployerImpl } from "./impl";
-
-/**
- * DeployerImpl tested both against fake modules with a TestClock (checking orchestration order, polling, failures,
- * and timeout) and end-to-end against a local bare Git repository + loopback HTTP organization server.
- */
 
 function test(name: string, body: () => EffectGen<void, unknown, never>) {
   buntest(name, async () => {
@@ -76,20 +66,12 @@ const context: PipelineContext = {
   event: { type: "COMMIT" },
 };
 
-const idTokenRequest: IdTokenRequest = {
-  url: "https://token.example/request",
-  token: Redacted.make("request-token"),
-};
 const SITE_FILES_LIST = [".nojekyll", "CNAME", "index.html"] as const;
 const PUBLISHED = "c0ffee0000000000000000000000000000000000";
-const SERVER: OrganizationServer = {
-  organization: "jive-sh",
-  url: "https://jive-sh-org.convex.cloud",
-};
 const DEPLOY_KEY = Redacted.make("-----BEGIN OPENSSH PRIVATE KEY-----\nTEST_DEPLOY_KEY_1234567890\n-----END OPENSSH PRIVATE KEY-----\n");
 const GRANT: PagesDeployGrant = {
   connection: "github:conn-1",
-  module: "sites",
+  maybeConnectorRef: Option.some("github.default"),
   deployKey: DEPLOY_KEY,
   repository: "jive-sh/docs",
   branch: "gh-pages",
@@ -98,7 +80,6 @@ const GRANT: PagesDeployGrant = {
 
 interface Scenario {
   readonly environment: string;
-  readonly serverOf: Result.Result<OrganizationServer, string>;
   readonly issueDeployKey: Result.Result<PagesDeployGrant, string>;
   readonly publishBranch: Result.Result<string, string>;
   readonly publications: Arr.NonEmptyReadonlyArray<SitePublication>;
@@ -106,7 +87,6 @@ interface Scenario {
 
 const SERVED_AT_ONCE: Scenario = {
   environment: "Production",
-  serverOf: Result.succeed(SERVER),
   issueDeployKey: Result.succeed(GRANT),
   publishBranch: Result.succeed(PUBLISHED),
   publications: [{ status: "served" }],
@@ -117,6 +97,18 @@ interface Call {
   readonly input: object;
 }
 
+const fakeOsLayer = Layer.effect(
+  OSPlatform,
+  Effect.gen(function* () {
+    const real = yield* OSPlatform;
+    return Object.assign(Object.create(real), {
+      *readEnv() {
+        return Option.none();
+      },
+    });
+  }),
+).pipe(Layer.provide(OSPlatformImpl.Layer));
+
 function deployWith(scenario: Scenario) {
   const calls: Array<Call> = [];
   const record = (method: string, input: object) =>
@@ -125,6 +117,7 @@ function deployWith(scenario: Scenario) {
     });
   let publications = scenario.publications;
   const layers = Layer.mergeAll(
+    fakeOsLayer,
     PackageImpl.mockLayer({
       *load(): EffectGen<PackageJson, string> {
         return yield* packageJson;
@@ -139,39 +132,20 @@ function deployWith(scenario: Scenario) {
         return SITE_FILES_LIST;
       },
     }),
-    OrganizationDirectoryImpl.mockLayer({
-      *serverOf(input: { readonly organization: string; readonly idTokenRequest: IdTokenRequest }): EffectGen<OrganizationServer, string> {
-        yield* record("serverOf", {
-          organization: input.organization,
-          idTokenRequest: input.idTokenRequest === idTokenRequest,
-        });
-        return yield* Effect.fromResult(scenario.serverOf);
-      },
-    }),
     OrganizationSitesImpl.mockLayer({
-      *issueDeployKey(input: {
-        readonly server: OrganizationServer;
-        readonly idTokenRequest: IdTokenRequest;
-        readonly repository: string;
-      }): EffectGen<PagesDeployGrant, string> {
-        yield* record("issueDeployKey", {
-          server: input.server,
-          repository: input.repository,
-          idTokenRequest: input.idTokenRequest === idTokenRequest,
-        });
+      *issueDeployKey(input: { readonly organization: string; readonly repository: string }): EffectGen<PagesDeployGrant, string> {
+        yield* record("issueDeployKey", input);
         return yield* Effect.fromResult(scenario.issueDeployKey);
       },
       *publication(input: {
-        readonly server: OrganizationServer;
-        readonly idTokenRequest: IdTokenRequest;
-        readonly connection: string;
-        readonly module: string;
+        readonly organization: string;
+        readonly maybeConnectorRef: Option.Option<string>;
         readonly repository: string;
         readonly revision: string;
       }): EffectGen<SitePublication, string> {
         yield* record("publication", {
-          connection: input.connection,
-          module: input.module,
+          organization: input.organization,
+          connector: Option.getOrElse(input.maybeConnectorRef, () => ""),
           repository: input.repository,
           revision: input.revision,
         });
@@ -201,7 +175,6 @@ function deployWith(scenario: Scenario) {
         yield* (yield* appGithubPagesModules.Deployer).deploy({
           environment: scenario.environment,
           context,
-          idTokenRequest,
         });
       })(),
     ),
@@ -222,7 +195,7 @@ function deployWith(scenario: Scenario) {
 const methods = (calls: ReadonlyArray<Call>) => calls.map(({ method }) => method);
 
 describe("deploy", () => {
-  test("issues a deploy key, pushes the built site to gh-pages, then waits until GitHub Pages serves the commit", function* () {
+  test("issues a deploy key via jive org, pushes the built site to gh-pages, then waits until GitHub Pages serves the commit", function* () {
     const { result, calls } = yield* deployWith({
       ...SERVED_AT_ONCE,
       publications: [{ status: "building" }, { status: "building" }, { status: "served" }],
@@ -231,18 +204,7 @@ describe("deploy", () => {
     expect(calls).toEqual([
       { method: "checkSite", input: {} },
       { method: "files", input: {} },
-      {
-        method: "serverOf",
-        input: { organization: "jive-sh", idTokenRequest: true },
-      },
-      {
-        method: "issueDeployKey",
-        input: {
-          server: SERVER,
-          repository: "jive-sh/docs",
-          idTokenRequest: true,
-        },
-      },
+      { method: "issueDeployKey", input: { organization: "jive-sh", repository: "jive-sh/docs" } },
       {
         method: "publishBranch",
         input: {
@@ -255,40 +217,16 @@ describe("deploy", () => {
           message: "Deploy jive-sh/docs@1a2b3c4d5e6f708192a3b4c5d6e7f80912345678 to Production",
         },
       },
-      {
-        method: "publication",
-        input: {
-          connection: "github:conn-1",
-          module: "sites",
-          repository: "jive-sh/docs",
-          revision: PUBLISHED,
-        },
-      },
-      {
-        method: "publication",
-        input: {
-          connection: "github:conn-1",
-          module: "sites",
-          repository: "jive-sh/docs",
-          revision: PUBLISHED,
-        },
-      },
-      {
-        method: "publication",
-        input: {
-          connection: "github:conn-1",
-          module: "sites",
-          repository: "jive-sh/docs",
-          revision: PUBLISHED,
-        },
-      },
+      { method: "publication", input: { organization: "jive-sh", connector: "github.default", repository: "jive-sh/docs", revision: PUBLISHED } },
+      { method: "publication", input: { organization: "jive-sh", connector: "github.default", repository: "jive-sh/docs", revision: PUBLISHED } },
+      { method: "publication", input: { organization: "jive-sh", connector: "github.default", repository: "jive-sh/docs", revision: PUBLISHED } },
     ]);
   });
 
   test("waits for nothing more once the pushed commit is served", function* () {
     const { result, calls } = yield* deployWith(SERVED_AT_ONCE);
     expect(result._tag).toBe("Success");
-    expect(methods(calls)).toEqual(["checkSite", "files", "serverOf", "issueDeployKey", "publishBranch", "publication"]);
+    expect(methods(calls)).toEqual(["checkSite", "files", "issueDeployKey", "publishBranch", "publication"]);
   });
 
   test("fails with GitHub's reason when the build fails", function* () {
@@ -320,20 +258,6 @@ describe("deploy", () => {
     );
   });
 
-  test("requests no deploy key when Jive answers no server for the organization", function* () {
-    const { result, calls } = yield* deployWith({
-      ...SERVED_AT_ONCE,
-      serverOf: Result.fail("Jive answers no server of the organization jive-sh to this job"),
-    });
-    expect(result).toEqual(
-      expect.objectContaining({
-        _tag: "Failure",
-        failure: "Jive answers no server of the organization jive-sh to this job",
-      }),
-    );
-    expect(methods(calls)).toEqual(["checkSite", "files", "serverOf"]);
-  });
-
   test("pushes nothing when the organization's server refuses deploy key issuance", function* () {
     const { result, calls } = yield* deployWith({
       ...SERVED_AT_ONCE,
@@ -345,7 +269,7 @@ describe("deploy", () => {
         failure: "jive-sh's server refused issuing a GitHub Pages deploy key: a pull_request run may not publish",
       }),
     );
-    expect(methods(calls)).toEqual(["checkSite", "files", "serverOf", "issueDeployKey"]);
+    expect(methods(calls)).toEqual(["checkSite", "files", "issueDeployKey"]);
   });
 
   test("polls nothing when pushing to gh-pages fails", function* () {
@@ -359,7 +283,7 @@ describe("deploy", () => {
         failure: "Failed to push gh-pages to jive-sh/docs (git exited with code 1)",
       }),
     );
-    expect(methods(calls)).toEqual(["checkSite", "files", "serverOf", "issueDeployKey", "publishBranch"]);
+    expect(methods(calls)).toEqual(["checkSite", "files", "issueDeployKey", "publishBranch"]);
   });
 
   test("refuses an environment the package does not deploy, before touching anything", function* () {
@@ -381,7 +305,7 @@ describe("deploy end-to-end integration", () => {
   const scratch = resolve(import.meta.dir, "../../../../node_modules/.cache/deployer-e2e-test");
   afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 
-  test("runs real Site, OrganizationSites HTTP, and git bare-repo push end-to-end and polls sites.publication with the real commit SHA", function* () {
+  test("runs real Site, OrganizationSites CLI orchestration, and git bare-repo push end-to-end and polls sites.publication with the real commit SHA", function* () {
     rmSync(scratch, { recursive: true, force: true });
     const siteDir = join(scratch, "dist");
     const bareRepo = join(scratch, "docs.git");
@@ -396,194 +320,137 @@ describe("deploy end-to-end integration", () => {
     const initProc = Bun.spawn(["git", "init", "--bare", "--quiet", "--initial-branch=main"], { cwd: bareRepo, stdout: "pipe", stderr: "pipe" });
     expect(yield* Effect.promise(() => initProc.exited)).toBe(0);
 
-    const actionsOrigin = "https://jive-sh-org.convex.site";
-    const observedCalls: Array<{
-      readonly path: string;
-      readonly body: unknown;
-    }> = [];
+    const observedCommands: Array<ReadonlyArray<string>> = [];
     let pollCount = 0;
 
-    const httpServer = Bun.serve({
-      hostname: "127.0.0.1",
-      port: 0,
-      async fetch(request) {
-        const url = new URL(request.url);
-        if (url.pathname === "/id-token") {
-          const audience = Option.getOrElse(Option.fromNullOr(url.searchParams.get("audience")), () => "");
-          return Response.json({ value: `oidc-for:${audience}` });
-        }
-        const body = await request.json();
-        observedCalls.push({ path: url.pathname, body });
-        if (url.pathname === CONNECTOR_ROUTES.discover) {
-          return Response.json({
-            status: "discovered",
-            connectors: [
-              {
-                providers: [
-                  {
-                    provider: "static-site-host",
-                    resourceTypes: [{ name: "site", module: "sites" }],
-                  },
-                ],
-                connections: [
-                  {
-                    connectionId: "github:conn-e2e",
-                    enabled: [{ provider: "static-site-host", resourceType: "site" }],
-                  },
-                ],
-              },
-            ],
-            defaults: {
-              "static-site-host": { connectionId: "github:conn-e2e" },
-            },
-            bindings: [],
-          });
-        }
-        if (url.pathname === CONNECTOR_ROUTES.issue) {
-          return Response.json({
-            status: "issued",
-            variables: {
-              GITHUB_PAGES_DEPLOY_KEY: Redacted.value(DEPLOY_KEY),
-              GITHUB_PAGES_REPOSITORY: "jive-sh/docs",
-              GITHUB_PAGES_BRANCH: "gh-pages",
-            },
-            expiresAt: 1798304547817,
-          });
-        }
-        if (url.pathname === CONNECTOR_ROUTES.call) {
-          pollCount += 1;
-          return Response.json(pollCount === 1 ? { status: "building" } : { status: "served" });
-        }
-        return new Response("not found", { status: 404 });
+    const e2ePackage = yield* packageJson;
+    const e2ePackageWithSite: PackageJson = {
+      ...e2ePackage,
+      jive: {
+        ...e2ePackage.jive,
+        "app-github-pages": {
+          ...e2ePackage.jive["app-github-pages"],
+          outputDir: siteDir,
+        },
       },
-    });
+    };
 
-    try {
-      const base = httpServer.url.origin;
-      const loopbackFetch = Object.assign(
-        (...[input, ...init]: Parameters<typeof fetch>) => {
-          const url = new URL(String(input));
-          if (url.origin === actionsOrigin) return fetch(new URL(url.pathname + url.search, base), ...init);
-          if (url.origin === base) return fetch(url, ...init);
-          throw new Error(`Unexpected request origin ${url.origin}`);
-        },
-        { preconnect: fetch.preconnect },
-      );
-
-      const e2ePackage = yield* packageJson;
-      const e2ePackageWithSite: PackageJson = {
-        ...e2ePackage,
-        jive: {
-          ...e2ePackage.jive,
-          "app-github-pages": {
-            ...e2ePackage.jive["app-github-pages"],
-            outputDir: siteDir,
-          },
-        },
-      };
-
-      const e2eLayer = pipe(
-        DeployerImpl.Layer,
-        Layer.provide(
-          Layer.mergeAll(
-            PackageImpl.mockLayer({
-              *load(): EffectGen<PackageJson, string> {
-                return e2ePackageWithSite;
-              },
-            }),
-            OrganizationDirectoryImpl.mockLayer({
-              *serverOf(): EffectGen<OrganizationServer, string> {
-                return SERVER;
-              },
-            }),
-            SiteImpl.Layer,
-            pipe(OrganizationSitesImpl.Layer, Layer.provide(GithubActionsIdTokenImpl.Layer)),
-            makePagesBranchPublisherLayer({
-              remoteUrlOf: () => Result.succeed(`file://${bareRepo}`),
-              maybeTempRoot: Option.some(tempRoot),
-            }),
-          ),
-        ),
-        Layer.provide(OSPlatformImpl.Layer),
-        Layer.provide(FetchHttpClient.layer),
-        Layer.provide(BunFileSystem.layer),
-        Layer.provide(Layer.succeed(FetchHttpClient.Fetch, loopbackFetch)),
-      );
-
-      const deployEffect = pipe(
-        Effect.result(
-          effunct(function* (): EffectGen<void, string, AppGithubPagesModules.Deployer> {
-            yield* (yield* appGithubPagesModules.Deployer).deploy({
-              environment: "Production",
-              context,
-              idTokenRequest: {
-                url: `${base}/id-token`,
-                token: Redacted.make("request-token"),
-              },
-            });
-          })(),
-        ),
-        Effect.provide(e2eLayer),
-      );
-
-      const result = yield* pipe(
-        Effect.gen(function* () {
-          const fiber = yield* Effect.forkChild(deployEffect);
-          // Give async git + HTTP calls time to reach the poll sleep, then advance TestClock past one poll interval.
-          for (let attempt = 0; attempt < 40 && pollCount === 0; attempt += 1) {
-            yield* Effect.promise(() => Bun.sleep(25));
-          }
-          yield* TestClock.adjust(BUILD_POLL_INTERVAL);
-          return yield* Fiber.join(fiber);
-        }),
-        Effect.provide(TestClock.layer()),
-      );
-
-      if (result._tag !== "Success") throw new Error(result.failure);
-
-      const headProc = Bun.spawn(["git", "rev-parse", "refs/heads/gh-pages"], {
-        cwd: bareRepo,
-        stdout: "pipe",
-        stderr: "pipe",
-      });
-      const realSha = (yield* Effect.promise(() => new Response(headProc.stdout).text())).trim();
-      expect(realSha).toMatch(/^[0-9a-f]{40}$/);
-
-      expect(observedCalls).toEqual([
-        { path: CONNECTOR_ROUTES.discover, body: {} },
-        {
-          path: CONNECTOR_ROUTES.issue,
-          body: {
-            connection: "github:conn-e2e",
-            grant: {
-              resourceType: "site",
-              instance: "jive-sh/docs",
-              permission: "publish",
+    const e2eLayer = pipe(
+      DeployerImpl.Layer,
+      Layer.provide(
+        Layer.mergeAll(
+          fakeOsLayer,
+          PackageImpl.mockLayer({
+            *load(): EffectGen<PackageJson, string> {
+              return e2ePackageWithSite;
             },
-          },
-        },
-        {
-          path: CONNECTOR_ROUTES.call,
-          body: {
-            connection: "github:conn-e2e",
-            module: "sites",
-            function: "publication",
-            args: { id: "jive-sh/docs", revision: realSha },
-          },
-        },
-        {
-          path: CONNECTOR_ROUTES.call,
-          body: {
-            connection: "github:conn-e2e",
-            module: "sites",
-            function: "publication",
-            args: { id: "jive-sh/docs", revision: realSha },
-          },
-        },
-      ]);
-      expect(readdirSync(tempRoot)).toEqual([]);
-    } finally {
-      httpServer.stop(true);
-    }
+          }),
+          SiteImpl.Layer,
+          makeOrganizationSitesLayer(async (request) => {
+            observedCommands.push(request.command);
+            if (request.command.includes("issue")) {
+              return {
+                exitCode: 0,
+                stdout: JSON.stringify({
+                  status: "issued",
+                  connection: "github:conn-e2e",
+                  ref: "github.default",
+                  variables: {
+                    GITHUB_PAGES_DEPLOY_KEY: Redacted.value(DEPLOY_KEY),
+                    GITHUB_PAGES_REPOSITORY: "jive-sh/docs",
+                    GITHUB_PAGES_BRANCH: "gh-pages",
+                  },
+                  expiresAt: 1798304547817,
+                }),
+                stderr: "",
+                timedOut: false,
+              };
+            }
+            pollCount += 1;
+            return {
+              exitCode: 0,
+              stdout: JSON.stringify(pollCount === 1 ? { status: "building" } : { status: "served" }),
+              stderr: "",
+              timedOut: false,
+            };
+          }),
+          makePagesBranchPublisherLayer({
+            remoteUrlOf: () => Result.succeed(`file://${bareRepo}`),
+            maybeTempRoot: Option.some(tempRoot),
+          }),
+        ),
+      ),
+      Layer.provide(fakeOsLayer),
+      Layer.provide(BunFileSystem.layer),
+    );
+
+    const deployEffect = pipe(
+      Effect.result(
+        effunct(function* (): EffectGen<void, string, AppGithubPagesModules.Deployer> {
+          yield* (yield* appGithubPagesModules.Deployer).deploy({
+            environment: "Production",
+            context,
+          });
+        })(),
+      ),
+      Effect.provide(e2eLayer),
+    );
+
+    const result = yield* pipe(
+      Effect.gen(function* () {
+        const fiber = yield* Effect.forkChild(deployEffect);
+        for (let attempt = 0; attempt < 40 && pollCount === 0; attempt += 1) {
+          yield* Effect.promise(() => Bun.sleep(25));
+        }
+        yield* TestClock.adjust(BUILD_POLL_INTERVAL);
+        return yield* Fiber.join(fiber);
+      }),
+      Effect.provide(TestClock.layer()),
+    );
+
+    if (result._tag !== "Success") throw new Error(result.failure);
+
+    const headProc = Bun.spawn(["git", "rev-parse", "refs/heads/gh-pages"], {
+      cwd: bareRepo,
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const realSha = (yield* Effect.promise(() => new Response(headProc.stdout).text())).trim();
+    expect(realSha).toMatch(/^[0-9a-f]{40}$/);
+
+    expect(observedCommands).toEqual([
+      ["bunx", "@jive-sh/jive", "org", "jive-sh", "issue", "static-site-host.site", "publish", "--instance", "jive-sh/docs"],
+      [
+        "bunx",
+        "@jive-sh/jive",
+        "org",
+        "jive-sh",
+        "on",
+        "static-site-host.site",
+        "publication",
+        "--connector",
+        "github.default",
+        "--id",
+        "jive-sh/docs",
+        "--revision",
+        realSha,
+      ],
+      [
+        "bunx",
+        "@jive-sh/jive",
+        "org",
+        "jive-sh",
+        "on",
+        "static-site-host.site",
+        "publication",
+        "--connector",
+        "github.default",
+        "--id",
+        "jive-sh/docs",
+        "--revision",
+        realSha,
+      ],
+    ]);
+    expect(readdirSync(tempRoot)).toEqual([]);
   });
 });

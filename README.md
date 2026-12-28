@@ -119,7 +119,7 @@ Versions before 0.4.0 checked only the built site.
 | `audit`            | Type-checks, tests, lints and format-checks the package's own code (see [What the audit needs](#what-the-audit-needs)). Then checks the site has `index.html`, `.nojekyll`, and a `CNAME` exactly when `domain` is set, naming it.                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | `deploy:plan`      | Plans a deploy (`{"deploy":true,"url":…}`) to where the site is served: `https://<domain>/` once the domain answers over https with a valid certificate, `http://<domain>/` before (GitHub Pages issues the certificate only after the domain's DNS points at it), or `https://<owner>.github.io/<repository>/` without a domain.                                                                                                                                                                                                                                                                                                                                      |
 | `upload-artifacts` | Nothing; the pipeline's artifact already carries `outputDir`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| `deploy`           | Checks the site again and verifies `outputDir` holds only regular files and folders (no symlinks or `.git` metadata). Then it asks Jive's server where the repository's organization's server is, discovers the organization's `static-site-host` connection, requests an ephemeral single-repository SSH deploy key via `/ci/connectors/issue`, pushes a single clean commit containing `outputDir` directly to `gh-pages` over SSH (removing the `0600` key file and temp git repo on every exit), and polls `sites.publication` via `/ci/connectors/call` every 5 seconds until GitHub Pages serves the pushed commit (or its build fails, for at most 10 minutes). |
+| `deploy`           | Checks the site again and verifies `outputDir` holds only regular files and folders (no symlinks or `.git` metadata). Then it calls `jive org <organization> issue static-site-host.site publish --instance <owner>/<repo>` directly against the organization's own server (zero calls to `@jive-sh/server`), pushes a single clean commit containing `outputDir` directly to `gh-pages` over SSH (removing the `0600` key file and temp git repo on every exit), and polls `jive org <organization> on static-site-host.site publication --id <owner>/<repo> --revision <commitSha>` every 5 seconds until GitHub Pages serves the pushed commit (or its build fails, for at most 10 minutes). |
 
 ## Who publishes the site
 
@@ -131,24 +131,21 @@ sealed and mints an ephemeral single-repository Ed25519 SSH deploy key (10-minut
 revocation) strictly for the verified deploy job's repository. No Convex `_storage` upload or archive relay is
 involved.
 
-The deploy job:
+The deploy job talks directly to the organization's server via `jive org` CLIs (zero calls to `@jive-sh/server`):
 
-1. asks GitHub for its ID token for Jive's main server, and reads the organization's server from
-   `organizationBuildPlan:authenticatedUrl`, the same read
-   [jive-abstract-organization](https://github.com/jive-sh/jive-abstract-organization)'s deploy plan makes. The
-   organization is the one named after the repository's GitHub owner, `jive-sh` for `jive-sh/docs`;
-2. asks GitHub for a fresh ID token for the organization's server (audience `jive-organization:<organization>`) and
-   calls `POST /ci/connectors/discover` on the organization's Convex HTTP Actions host to resolve the organization's
-   `static-site-host.site` connection;
-3. calls `POST /ci/connectors/issue` with `{ connection, grant: { resourceType: "site", instance: "<owner>/<repo>", permission: "publish" } }`.
-   The connector registers a short-lived SSH deploy key on that single verified repository and returns
-   `GITHUB_PAGES_DEPLOY_KEY`, `GITHUB_PAGES_REPOSITORY`, `GITHUB_PAGES_BRANCH`, and `expiresAt`;
-4. writes `GITHUB_PAGES_DEPLOY_KEY` with `0600` permissions inside a dedicated `0700` temporary directory (always
+1. derives `<organization>` from `JIVE_ORGANIZATION` when set, else the repository's GitHub owner (`jive-sh` for
+   `jive-sh/docs`);
+2. runs `jive org <organization> issue static-site-host.site publish --instance <owner>/<repo>`, which calls
+   `POST /ci/connectors/discover` and `POST /ci/connectors/issue` directly on the organization's Convex HTTP Actions
+   host using the job's GitHub OIDC token for `jive-organization:<organization>`. The connector registers a short-lived
+   SSH deploy key on that single verified repository and returns `GITHUB_PAGES_DEPLOY_KEY`, `GITHUB_PAGES_REPOSITORY`,
+   `GITHUB_PAGES_BRANCH`, and `expiresAt`;
+3. writes `GITHUB_PAGES_DEPLOY_KEY` with `0600` permissions inside a dedicated `0700` temporary directory (always
    removed on success, failure, or interruption), stages the built files in an isolated temporary Git repository,
    creates one clean commit on top of the current `gh-pages` head (or an initial commit when the branch does not yet
    exist), and pushes strictly to `git@github.com:<GITHUB_PAGES_REPOSITORY>.git` branch `refs/heads/<GITHUB_PAGES_BRANCH>`
    with `StrictHostKeyChecking=yes` pinned to GitHub's official SSH host keys;
-5. polls `POST /ci/connectors/call` (`sites.publication` with `{ id: "<GITHUB_PAGES_REPOSITORY>", revision: "<commitSha>" }`)
+4. polls `jive org <organization> on static-site-host.site publication --id <GITHUB_PAGES_REPOSITORY> --revision <commitSha>`
    until GitHub Pages serves the pushed commit or reports a build failure.
 
 The organization's server decides caller identity from the ID token's claims, never from what the job sends. It answers
@@ -163,13 +160,10 @@ a reason the abstract can read, the deploy's error says so: the body is not JSON
 - **Pages must already be set up on the repository and granted for `publish`.** A deploy job's grant is `publish` on
   its own `site` resource (`static-site-host.site`), the narrowest permission the static-site-host provider declares.
   Creating a Pages site or changing its source takes `administer` (handled by `sites.setup` during organization deploy).
-- **The organization's server must expose Jive's generic connector CI routes** (`/ci/connectors/discover`,
-  `/ci/connectors/issue`, and `/ci/connectors/call` with `sites.publication` enabled) and have a connected
-  `jive-connector-github` (`>= 0.9.0`) connection. The abstract uses the recorded hosted Convex URL to find these
-  routes, mapping `.convex.cloud` to `.convex.site`.
-- **The abstract looks up the organization named after the repository's GitHub owner.** Jive's main server uses the
-  repository's registration when it exists. For an unregistered repository, it uses the organization bound to the
-  repository's GitHub owner ID. The resolved organization must match the requested name.
+- **The organization's server URL must be configured in CI (`JIVE_ORGANIZATION_URL` or `JIVE_ORGANIZATION_HTTP_URL`)**
+  and the organization's server must expose Jive's generic connector CI routes (`/ci/connectors/discover`,
+  `/ci/connectors/issue`, and `/ci/connectors/on` with `sites.publication` enabled) with a connected
+  `jive-connector-github` (`>= 0.9.0`) connection.
 - **https is not enforced.** "Enforce HTTPS" is a Pages setting that needs `administer` as well.
 - **The DNS record is not created.** `domain` makes GitHub Pages serve the site there; the record pointing the
   domain at GitHub Pages is yours to create at your DNS provider.
@@ -195,11 +189,11 @@ or any Jive server:
     deletion of stale files, `.nojekyll` preservation, `0600` key file permissions during push, guaranteed temp-dir
     and key cleanup on both success and push failure, private-key redaction in errors, isolation from caller
     `GIT_DIR` / `main`, and rejection of invalid repository/branch inputs;
-  - `OrganizationSitesImpl` over real HTTP against a local stand-in for GitHub's ID token endpoint and an
-    organization's `/ci/connectors/discover`, `/ci/connectors/issue`, and `/ci/connectors/call` endpoints;
+  - `OrganizationSitesImpl` driving `jive org <org> issue` and `jive org <org> on` with strict response validation
+    and private-key redaction;
   - `DeployerImpl` against fake modules and a test clock, plus an end-to-end integration test combining real `Site`,
-    real `OrganizationSites` HTTP, and a real local bare Git repository push followed by `sites.publication` polling;
-  - the organization directory against fake modules and Convex HTTP calls against a local stand-in.
+    real `OrganizationSites` CLI orchestration, and a real local bare Git repository push followed by `sites.publication` polling;
+  - static regression checks proving zero calls to `@jive-sh/server` or `@jive-sh/server-client`.
 - `test/hooks.test.ts` runs `get-config`, `build`, `deploy:plan`, `upload-artifacts` and `deploy`'s ID token check
   through the CLI from source against the fixture site in `test/fixture`. It also runs `create`, then the new package's
   own build, audit and `dev`.

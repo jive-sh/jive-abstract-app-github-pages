@@ -2,7 +2,7 @@
   "$schema": "./package.schema.json",
   "license": "MIT",
   "name": "jive-abstract-app-github-pages",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "description": "Jive abstract for static sites served by GitHub Pages: builds the site, requests an ephemeral single-repository SSH deploy key from its Jive organization's server, pushes the built site directly to gh-pages, and waits until GitHub Pages serves it",
   "type": "module",
   "peerDependencies": {
@@ -11,8 +11,6 @@
   },
   "dependencies": {
     "@effect/platform-bun": "^4.0.0",
-    "@jive-sh/server-client": "0.59.0",
-    "convex": "1.51.1",
     "effective-modules": "0.3.1-effect4",
     "jive-abstract-library": "0.25.0"
   },
