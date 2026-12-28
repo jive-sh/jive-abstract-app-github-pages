@@ -1,5 +1,5 @@
 import { describe, expect, test as buntest } from "bun:test";
-import { Effect, Layer, Option, Redacted, pipe } from "effect";
+import { Array, Effect, Layer, Option, Redacted, pipe } from "effect";
 import { effunct, type EffectGen } from "effective-modules";
 import { OSPlatform, OSPlatformImpl } from "jive-abstract-library";
 import { AppGithubPagesModules, appGithubPagesModules } from "../index";
@@ -16,8 +16,8 @@ const REVISION = "c0ffee0000000000000000000000000000000000";
 const DEPLOY_KEY = "-----BEGIN OPENSSH PRIVATE KEY-----\nTEST_KEY_BODY_1234567890\n-----END OPENSSH PRIVATE KEY-----\n";
 const EXPIRES_AT = 1798304547817;
 
-function runWith(input: { readonly runner: CliRunner; readonly maybeJiveBin?: Option.Option<string> }) {
-  const maybeJiveBin = input.maybeJiveBin ?? Option.some("/opt/jive");
+function runWith(input: { readonly runner: CliRunner; readonly maybeJiveBin: Option.Option<string> }) {
+  const { maybeJiveBin } = input;
   const osLayer = Layer.effect(
     OSPlatform,
     Effect.gen(function* () {
@@ -68,6 +68,7 @@ describe("OrganizationSitesImpl via jive org CLIs", () => {
   test("issueDeployKey invokes jive org <org> issue static-site-host.site publish --instance <repo> directly", function* () {
     const calls: Array<CliRunRequest> = [];
     const run = runWith({
+      maybeJiveBin: Option.some("/opt/jive"),
       runner: async (request) => {
         calls.push(request);
         return {
@@ -110,6 +111,7 @@ describe("OrganizationSitesImpl via jive org CLIs", () => {
       { GITHUB_PAGES_DEPLOY_KEY: DEPLOY_KEY, GITHUB_PAGES_REPOSITORY: "jive-sh/docs", GITHUB_PAGES_BRANCH: "--delete" },
     ]) {
       const run = runWith({
+        maybeJiveBin: Option.some("/opt/jive"),
         runner: async () => ({
           exitCode: 0,
           stdout: JSON.stringify({ status: "issued", connection: "github:conn-1", variables, expiresAt: EXPIRES_AT }),
@@ -128,11 +130,13 @@ describe("OrganizationSitesImpl via jive org CLIs", () => {
 
   test("issueDeployKey reports CLI refusals and malformed output cleanly without leaking keys", function* () {
     const refused = yield* runWith({
+      maybeJiveBin: Option.some("/opt/jive"),
       runner: async () => ({ exitCode: 1, stdout: "", stderr: "no grant on static-site-host.site", timedOut: false }),
     })((sites) => sites.issueDeployKey({ organization: "jive-sh", repository: "jive-sh/docs" }));
     expect(refused).toEqual(failsWith("jive-sh's server refused issuing a GitHub Pages deploy key: no grant on static-site-host.site"));
 
     const malformed = yield* runWith({
+      maybeJiveBin: Option.some("/opt/jive"),
       runner: async () => ({
         exitCode: 0,
         stdout: JSON.stringify({ status: "issued", variables: { GITHUB_PAGES_DEPLOY_KEY: DEPLOY_KEY } }),
@@ -148,6 +152,7 @@ describe("OrganizationSitesImpl via jive org CLIs", () => {
     const calls: Array<CliRunRequest> = [];
     for (const answer of [{ status: "building" }, { status: "served" }, { status: "failed", reason: "Page build failed." }] as const) {
       const result = yield* runWith({
+        maybeJiveBin: Option.some("/opt/jive"),
         runner: async (request) => {
           calls.push(request);
           return { exitCode: 0, stdout: JSON.stringify(answer), stderr: "", timedOut: false };
@@ -162,22 +167,25 @@ describe("OrganizationSitesImpl via jive org CLIs", () => {
       );
       expect(result).toEqual(expect.objectContaining({ _tag: "Success", success: answer }));
     }
-    expect(calls[0]?.command).toEqual([
-      "/opt/jive",
-      "org",
-      "jive-sh",
-      "on",
-      "static-site-host.site",
-      "publication",
-      "--connector",
-      "github.default",
-      "--id",
-      "jive-sh/docs",
-      "--revision",
-      REVISION,
-    ]);
+    expect(Option.map(Array.head(calls), (call) => call.command)).toEqual(
+      Option.some([
+        "/opt/jive",
+        "org",
+        "jive-sh",
+        "on",
+        "static-site-host.site",
+        "publication",
+        "--connector",
+        "github.default",
+        "--id",
+        "jive-sh/docs",
+        "--revision",
+        REVISION,
+      ]),
+    );
 
     const missing = yield* runWith({
+      maybeJiveBin: Option.some("/opt/jive"),
       runner: async () => ({ exitCode: 0, stdout: JSON.stringify({ status: "missing" }), stderr: "", timedOut: false }),
     })((sites) =>
       sites.publication({

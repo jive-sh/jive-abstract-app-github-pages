@@ -1,4 +1,4 @@
-import { Effect, Layer, Option, Redacted, Schema, pipe } from "effect";
+import { Effect, Option, Redacted, Schema, pipe } from "effect";
 import { implementing, type EffectGen } from "effective-modules";
 import { OSPlatform, currentEnvironment } from "jive-abstract-library";
 import { appGithubPagesModules } from "../index";
@@ -93,11 +93,11 @@ function makeOrganizationSites(runner: CliRunner, timeoutMs = DEFAULT_CLI_TIMEOU
         doing: "issuing a GitHub Pages deploy key",
         args: [input.organization, "issue", STATIC_SITE_TARGET, SITE_PUBLISH_PERMISSION, "--instance", expectedRepository],
       });
-      const parsed = Schema.decodeUnknownOption(IssueOutput)(stdout.trim());
-      if (Option.isNone(parsed)) {
+      const maybeParsed = Schema.decodeUnknownOption(IssueOutput)(stdout.trim());
+      if (Option.isNone(maybeParsed)) {
         return yield* Effect.fail(`jive org ${input.organization} issue answered in a shape this abstract doesn't read`);
       }
-      const issued = parsed.value;
+      const issued = maybeParsed.value;
       const deployKey = Redacted.make(issued.variables.GITHUB_PAGES_DEPLOY_KEY);
       const issuedRepository = yield* Effect.fromResult(validatePagesRepository(issued.variables.GITHUB_PAGES_REPOSITORY));
       if (issuedRepository.toLowerCase() !== expectedRepository.toLowerCase()) {
@@ -132,23 +132,15 @@ function makeOrganizationSites(runner: CliRunner, timeoutMs = DEFAULT_CLI_TIMEOU
       const stdout = yield* this.runJiveOrg({
         organization: input.organization,
         doing: `whether GitHub Pages serves ${input.revision}`,
-        args: [
-          input.organization,
-          "on",
-          STATIC_SITE_TARGET,
-          PUBLICATION_ACTION,
-          ...connectorArgs,
-          "--id",
-          input.repository,
-          "--revision",
-          input.revision,
-        ],
+        args: [input.organization, "on", STATIC_SITE_TARGET, PUBLICATION_ACTION, ...connectorArgs, "--id", input.repository, "--revision", input.revision],
       });
-      const parsed = Schema.decodeUnknownOption(PublicationOutput)(stdout.trim());
-      if (Option.isNone(parsed)) {
-        return yield* Effect.fail(`jive org ${input.organization} on ${STATIC_SITE_TARGET} ${PUBLICATION_ACTION} answered in a shape this abstract doesn't read`);
+      const maybeParsed = Schema.decodeUnknownOption(PublicationOutput)(stdout.trim());
+      if (Option.isNone(maybeParsed)) {
+        return yield* Effect.fail(
+          `jive org ${input.organization} on ${STATIC_SITE_TARGET} ${PUBLICATION_ACTION} answered in a shape this abstract doesn't read`,
+        );
       }
-      const publication = parsed.value;
+      const publication = maybeParsed.value;
       if (publication.status === "refused") {
         return yield* Effect.fail(`${input.organization}'s server refused whether GitHub Pages serves ${input.revision}: ${publication.reason}`);
       }

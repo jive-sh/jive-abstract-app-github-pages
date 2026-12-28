@@ -1,8 +1,16 @@
 import { describe, expect, test } from "bun:test";
+import { Option, Record, Schema } from "effect";
 import { readdirSync, readFileSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 
 const ROOT = resolve(import.meta.dir, "../../..");
+
+const PackageManifest = Schema.fromJsonString(
+  Schema.Struct({
+    dependencies: Schema.OptionFromOptionalKey(Schema.Record(Schema.String, Schema.String)),
+    devDependencies: Schema.OptionFromOptionalKey(Schema.Record(Schema.String, Schema.String)),
+  }),
+);
 
 function walkTsFiles(dir: string): string[] {
   const results: string[] = [];
@@ -17,12 +25,9 @@ function walkTsFiles(dir: string): string[] {
 
 describe("GitHub Pages deploys make zero calls to @jive-sh/server", () => {
   test("package.json does not depend on @jive-sh/server-client", () => {
-    const manifest = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")) as {
-      dependencies?: Record<string, string>;
-      devDependencies?: Record<string, string>;
-    };
-    expect(manifest.dependencies?.["@jive-sh/server-client"]).toBeUndefined();
-    expect(manifest.devDependencies?.["@jive-sh/server-client"]).toBeUndefined();
+    const manifest = Schema.decodeUnknownSync(PackageManifest)(readFileSync(join(ROOT, "package.json"), "utf8"));
+    expect(Option.flatMap(manifest.dependencies, Record.get("@jive-sh/server-client"))).toEqual(Option.none());
+    expect(Option.flatMap(manifest.devDependencies, Record.get("@jive-sh/server-client"))).toEqual(Option.none());
   });
 
   test("src/ contains zero references to @jive-sh/server-client, organizationBuildPlan, api.jive.sh, jive login --cicd, or jive provision", () => {
