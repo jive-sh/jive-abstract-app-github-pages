@@ -39,7 +39,7 @@ function hookCommand(script: (typeof REQUIRED_SCRIPTS)[number]): string {
 
 /**
  * Jive's standard caller. It grants only what the shared pipeline's jobs get, the checkout's `contents: read` and
- * `id-token: write`: the organization's server verifies the deploy job's ID token and issues an ephemeral deploy key.
+ * `id-token: write`: the organization's server verifies the deploy job's ID token, and its connector publishes the site.
  */
 const PIPELINE_YML = lines(
   "name: CI/CD Pipeline",
@@ -54,7 +54,7 @@ const PIPELINE_YML = lines(
   "  workflow_dispatch:",
   "",
   "# The shared pipeline's jobs get an ID token and the checkout's read, nothing more. The organization's server verifies",
-  "# the deploy job's ID token and its GitHub connector issues an ephemeral single-repository SSH deploy key for gh-pages.",
+  "# the deploy job's ID token, and its GitHub connector publishes the built site to gh-pages for it.",
   "permissions:",
   "  contents: read",
   "  id-token: write",
@@ -113,8 +113,8 @@ function readme(input: ScaffoldInput): string {
     '- In a Bun workspace with isolated installs, Bun\'s default there, add `"preserveSymlinks": false` to the',
     "  `compilerOptions` in `tsconfig.json`. The audit says so when a site with TypeScript needs it.",
     "- The repository's GitHub Pages source must be the `gh-pages` branch at `/`; the first deploy says so if it is not.",
-    "- The deploy needs no secret: the server of the repository's Jive organization issues an ephemeral single-repository",
-    "  deploy key through its GitHub connector for this repository's own deploy job on `main` only.",
+    "- The deploy needs no secret: it publishes the site through the GitHub connector of the repository's Jive organization",
+    "  (`jive org <owner> on static-site-host.site`), which publishes for this repository's own deploy job on `main` only.",
   );
 }
 

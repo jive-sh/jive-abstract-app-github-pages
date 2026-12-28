@@ -11,8 +11,8 @@ import { CicdSchema, makeJivePackageJsonSchema, type CicdConfig } from "jive-abs
 export const ABSTRACT_KEY = "app-github-pages";
 
 /**
- * The repository secret versions before 0.3.0 pushed the publishing branch with. The organization's server issues an
- * ephemeral single-repository deploy key through its GitHub connector now, so a package still listing it would have
+ * The repository secret versions before 0.3.0 pushed the publishing branch with. The organization's static-site-host
+ * connector publishes the site now, so the deploy holds no GitHub credential, and a package still listing it would have
  * the deploy job ask Jive for a token no connector issues.
  */
 export const RETIRED_DEPLOY_TOKEN_SECRET = "GH_PAGES_DEPLOY_TOKEN";
@@ -112,7 +112,7 @@ export function crossFieldErrors(packageJson: Pick<PackageJson, "scripts" | "jiv
   }
   if (Option.exists(Option.fromUndefinedOr(cicd.requiredSecrets), (secrets) => secrets.includes(RETIRED_DEPLOY_TOKEN_SECRET))) {
     errors.push(
-      `cicd.requiredSecrets must not list "${RETIRED_DEPLOY_TOKEN_SECRET}": the organization's server issues a short-lived deploy key through its GitHub connector, so the deploy needs no repository secret, and the deploy job would fail asking Jive for one; remove it, and the repository's secret of that name`,
+      `cicd.requiredSecrets must not list "${RETIRED_DEPLOY_TOKEN_SECRET}": the organization's static-site-host connector publishes the site, so the deploy needs no repository secret, and the deploy job would fail asking Jive for one; remove it, and the repository's secret of that name`,
     );
   }
   if (buildScript.startsWith(HOOK_SCRIPT_PREFIX)) {

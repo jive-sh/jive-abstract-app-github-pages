@@ -16,4 +16,15 @@ export interface ISite {
    * special files, or a `.git` entry inside `outputDir` so only regular site files are committed and pushed.
    */
   files(config: AppGithubPagesConfig): EffectGen<ReadonlyArray<string>, string>;
+  /** Each file `files` lists, with the git blob SHA-1 of its bytes and its size, as a static site host names it. */
+  blobs(config: AppGithubPagesConfig): EffectGen<ReadonlyArray<BuiltFile>, string>;
+  /** The bytes of one file of the site, by its path from `outputDir`. */
+  contents(config: AppGithubPagesConfig, path: string): EffectGen<Uint8Array, string>;
+}
+
+/** A file of the built site: its POSIX path from `outputDir`, the git blob SHA-1 of its bytes, and how many bytes it has. */
+export interface BuiltFile {
+  readonly path: string;
+  readonly sha: string;
+  readonly size: number;
 }

@@ -1,16 +1,18 @@
-import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { Option, Schema } from "effect";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { Array as Arr, Option, Record, Schema } from "effect";
 import { currentEnvironment } from "jive-abstract-library";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join, relative, resolve } from "node:path";
 import { JivePackageConfig, PackageJsonSchema } from "../src";
+import { gitBlobSha } from "../src/internal/common/git-blob";
+import { emptySite, fakeJiveOnPath, type FakeJiveOnPath } from "./fake-jive-on-path";
 
 /**
  * The hooks as the pipeline runs them: `bun run <hook>` in the fixture site (test/fixture), whose scripts run this
- * abstract's CLI from source. `deploy` runs only as far as its ID token check: past it, it asks the organization's
- * server to publish, which only a consumer's pipeline does (its logic is tested against fakes and a stand-in server in
- * src/internal/modules). `audit` runs in a package `create` wrote, since it checks a whole package, installed
+ * abstract's CLI from source. `deploy` runs the whole way against a `jive` on PATH that stands in for the organization's
+ * server and its connector (test/fake-jive.ts), recording what the deploy asks it; only a consumer's pipeline reaches a
+ * real one. `audit` runs in a package `create` wrote, since it checks a whole package, installed
  * dependencies included.
  */
 
@@ -108,15 +110,68 @@ describe("hooks", () => {
     expect(stderr).toContain(NOT_SET);
   });
 
-  test("deploy asks GitHub at the address the job was given, and never prints the request token", async () => {
-    const { exitCode, stdout, stderr } = await hook("jive:cicd:deploy", {
-      ACTIONS_ID_TOKEN_REQUEST_URL: "not a url",
-      ACTIONS_ID_TOKEN_REQUEST_TOKEN: "request-token",
-      ...deployEnv,
+  describe("deploy, through a jive on PATH that stands in for the organization", () => {
+    const identity = { ACTIONS_ID_TOKEN_REQUEST_URL: "https://token.example/request", ACTIONS_ID_TOKEN_REQUEST_TOKEN: "request-token" };
+    let fake: FakeJiveOnPath;
+    beforeEach(() => {
+      fake = fakeJiveOnPath();
     });
-    expect(exitCode).toBe(1);
-    expect(stderr).toContain("ACTIONS_ID_TOKEN_REQUEST_URL is not a URL");
-    expect(stdout + stderr).not.toContain("request-token");
+    afterEach(() => fake.remove());
+    const deploy = () => {
+      // Only the fake may answer: a real jive here would act on a real organization.
+      const maybeFirstJive = Option.fromNullOr(Bun.which("jive", { PATH: Option.getOrElse(Record.get(fake.env, "PATH"), () => "") }));
+      if (!Option.contains(maybeFirstJive, join(fake.folder, "jive"))) throw new Error("a jive other than the fake is first on PATH");
+      return hook("jive:cicd:deploy", { ...identity, ...deployEnv, ...fake.env });
+    };
+    /** The built site as the host names it: each file's path from dist and its git blob. */
+    const builtBlobs = () =>
+      readdirSync(dist, { recursive: true, withFileTypes: true })
+        .filter((entry) => entry.isFile())
+        .map((entry) => relative(dist, join(entry.parentPath, entry.name)))
+        .sort()
+        .map((path) => ({ path, sha: gitBlobSha(readFileSync(join(dist, path))) }));
+    const actions = () => fake.read().calls.map(({ args }) => args.slice(0, 5).join(" "));
+
+    test("publishes the whole built site through jive org <owner> on static-site-host.site, and never prints the request token", async () => {
+      const { exitCode, stdout, stderr } = await deploy();
+      expect({ exitCode, stderr: exitCode === 0 ? "" : stderr }).toEqual({ exitCode: 0, stderr: "" });
+      const site = "org jive-sh on static-site-host.site";
+      expect(actions()).toEqual([`${site} publishedFiles`, `${site} stageFiles`, `${site} publish`, `${site} publication`]);
+      const inputOf = (index: number) => Option.getOrThrow(Arr.get(fake.read().calls, index)).input;
+      expect(inputOf(1)).toMatchObject({ id: "jive-sh/github-pages-fixture" });
+      expect(inputOf(2)).toEqual({
+        id: "jive-sh/github-pages-fixture",
+        files: builtBlobs(),
+        message: `Deploy jive-sh/github-pages-fixture@${context.sourceCommitSha} to Production`,
+        expectedHeadSha: JSON.parse("null"),
+      });
+      expect(fake.read().files).toEqual(builtBlobs());
+      expect(stdout + stderr).not.toContain("request-token");
+    });
+
+    test("a second deploy of the same site stages nothing, and publishes on the head it read", async () => {
+      expect((await deploy()).exitCode).toBe(0);
+      const head = Option.getOrThrow(fake.read().headSha);
+      fake.write({ ...fake.read(), calls: [] });
+      expect((await deploy()).exitCode).toBe(0);
+      expect(actions().map((action) => action.split(" ").slice(-1).join(""))).toEqual(["publishedFiles", "publish", "publication"]);
+      expect(Option.getOrThrow(Arr.get(fake.read().calls, 1)).input).toMatchObject({ expectedHeadSha: head });
+    });
+
+    test("a refusal of the organization's is the deploy's failure, quoted, and nothing more is asked", async () => {
+      fake.write({ ...emptySite, refusals: { publishedFiles: 'Error: repository:1000 has no grant of "publish" on the site "jive-sh/github-pages-fixture"' } });
+      const { exitCode, stderr } = await deploy();
+      expect(exitCode).toBe(1);
+      expect(stderr).toContain('jive org jive-sh on static-site-host.site publishedFiles exited with code 1: Error: repository:1000 has no grant of "publish"');
+      expect(actions()).toEqual(["org jive-sh on static-site-host.site publishedFiles"]);
+    });
+
+    test("a failed GitHub Pages build fails the deploy with GitHub's reason", async () => {
+      fake.write({ ...emptySite, publications: [{ status: "building" }, { status: "failed", reason: "Page build failed." }] });
+      const { exitCode, stderr } = await deploy();
+      expect(exitCode).toBe(1);
+      expect(stderr).toContain("Page build failed.");
+    }, 30_000);
   });
 });
 

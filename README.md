@@ -3,9 +3,9 @@
 A [Jive](https://github.com/jive-sh/jive) abstract for static sites served by [GitHub Pages](https://pages.github.com).
 A site whose `package.json` extends it gets a full CI/CD pipeline with no pipeline code of its own: every push to
 its deploy branch builds the site with whatever generator it uses (Astro, Vite, Bun's HTML bundler, plain files),
-requests a short-lived single-repository SSH deploy key from its Jive organization's server, pushes the built site
-directly to the repository's `gh-pages` branch, and waits until GitHub Pages serves it. The repository keeps no
-long-lived secret.
+publishes it to the repository's `gh-pages` branch through its Jive organization's static site host
+(`jive org <owner> on static-site-host.site`), and waits until GitHub Pages serves it. The repository keeps no secret,
+and the deploy job holds no GitHub credential.
 
 Its CLI is `jive-app-github-pages`, so the target command for a new site is `jive create app github pages`. Today
 the same thing is `jive-app-github-pages create <directory>`.
@@ -44,7 +44,7 @@ the same thing is `jive-app-github-pages create <directory>`.
   },
   "devDependencies": {
     "@types/bun": "^1.3.14",
-    "jive-abstract-app-github-pages": "^0.6.0",
+    "jive-abstract-app-github-pages": "^0.8.0",
   },
   "jive": {
     "cicd": {
@@ -119,57 +119,59 @@ Versions before 0.4.0 checked only the built site.
 | `audit`            | Type-checks, tests, lints and format-checks the package's own code (see [What the audit needs](#what-the-audit-needs)). Then checks the site has `index.html`, `.nojekyll`, and a `CNAME` exactly when `domain` is set, naming it.                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | `deploy:plan`      | Plans a deploy (`{"deploy":true,"url":…}`) to where the site is served: `https://<domain>/` once the domain answers over https with a valid certificate, `http://<domain>/` before (GitHub Pages issues the certificate only after the domain's DNS points at it), or `https://<owner>.github.io/<repository>/` without a domain.                                                                                                                                                                                                                                                                                                                                      |
 | `upload-artifacts` | Nothing; the pipeline's artifact already carries `outputDir`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| `deploy`           | Checks the site again and verifies `outputDir` holds only regular files and folders (no symlinks or `.git` metadata). Then it asks Jive's server where the repository's organization's server is, discovers the organization's `static-site-host` connection, requests an ephemeral single-repository SSH deploy key via `/ci/connectors/issue`, pushes a single clean commit containing `outputDir` directly to `gh-pages` over SSH (removing the `0600` key file and temp git repo on every exit), and polls `sites.publication` via `/ci/connectors/call` every 5 seconds until GitHub Pages serves the pushed commit (or its build fails, for at most 10 minutes). |
+| `deploy`           | Checks the site again and verifies `outputDir` holds only regular files and folders (no symlinks or `.git` metadata), within the static-site-host provider's limits. Then publishes it through the repository's Jive organization (see [Who publishes the site](#who-publishes-the-site)): reads what the site serves, stages only the files it doesn't, publishes the whole site in one commit on the head it read, and asks every 5 seconds whether GitHub Pages serves it, failing when its build fails or after 10 minutes. |
 
 ## Who publishes the site
 
 Jive's shared pipeline gives its jobs an ID token and the checkout's read access (`id-token: write`, `contents:
 read`), and nothing more, so the job's own `GITHUB_TOKEN` can't push `gh-pages`. A wider grant would apply to every
-package's pipeline at once, so it is never widened. Instead the organization's
-[GitHub connector](https://github.com/jive-sh/jive-connector-github) keeps the organization's GitHub OAuth sign-in
-sealed and mints an ephemeral single-repository Ed25519 SSH deploy key (10-minute TTL, scheduled for automatic
-revocation) strictly for the verified deploy job's repository. No Convex `_storage` upload or archive relay is
-involved.
+package's pipeline at once, so it is never widened. The job holds no GitHub credential at all. It asks its Jive
+organization, through the organization's
+[`static-site-host.site`](https://github.com/jive-sh/jive-resource-provider-static-site-host) resource. The
+organization's [GitHub connector](https://github.com/jive-sh/jive-connector-github) keeps the GitHub sign-in sealed and
+writes the files to `gh-pages` itself. No Convex storage, archive or deploy key is involved.
 
-The deploy job:
+The deploy runs Jive's command line, `jive org <owner> on static-site-host.site <action> --input @<file>`, for each
+step. It runs the job's own `jive` when one is on `PATH`, and otherwise `bun x @jive-sh/jive@0.37.0`, as the shared
+pipeline's telemetry does. The command line signs in as the job with its GitHub Actions ID token, finds the
+organization's server and the connection bound to the repository, and prints the connector's answer. `<owner>` is
+the repository's GitHub owner in lowercase, `jive-sh` for `jive-sh/docs`, and the site is `<owner>/<repository>`.
+The deploy:
 
-1. asks GitHub for its ID token for Jive's main server, and reads the organization's server from
-   `organizationBuildPlan:authenticatedUrl`, the same read
-   [jive-abstract-organization](https://github.com/jive-sh/jive-abstract-organization)'s deploy plan makes. The
-   organization is the one named after the repository's GitHub owner, `jive-sh` for `jive-sh/docs`;
-2. asks GitHub for a fresh ID token for the organization's server (audience `jive-organization:<organization>`) and
-   calls `POST /ci/connectors/discover` on the organization's Convex HTTP Actions host to resolve the organization's
-   `static-site-host.site` connection;
-3. calls `POST /ci/connectors/issue` with `{ connection, grant: { resourceType: "site", instance: "<owner>/<repo>", permission: "publish" } }`.
-   The connector registers a short-lived SSH deploy key on that single verified repository and returns
-   `GITHUB_PAGES_DEPLOY_KEY`, `GITHUB_PAGES_REPOSITORY`, `GITHUB_PAGES_BRANCH`, and `expiresAt`;
-4. writes `GITHUB_PAGES_DEPLOY_KEY` with `0600` permissions inside a dedicated `0700` temporary directory (always
-   removed on success, failure, or interruption), stages the built files in an isolated temporary Git repository,
-   creates one clean commit on top of the current `gh-pages` head (or an initial commit when the branch does not yet
-   exist), and pushes strictly to `git@github.com:<GITHUB_PAGES_REPOSITORY>.git` branch `refs/heads/<GITHUB_PAGES_BRANCH>`
-   with `StrictHostKeyChecking=yes` pinned to GitHub's official SSH host keys;
-5. polls `POST /ci/connectors/call` (`sites.publication` with `{ id: "<GITHUB_PAGES_REPOSITORY>", revision: "<commitSha>" }`)
-   until GitHub Pages serves the pushed commit or reports a build failure.
+1. names each file of `outputDir` by its path and its git blob SHA-1 (of `blob <byte length>\0` and its bytes);
+2. runs `publishedFiles`: the commit `gh-pages` is at, `null` before the first deploy, and each file it holds;
+3. runs `stageFiles` for each file whose contents `gh-pages` doesn't hold, the same contents once. Each call carries
+   at most 100 files and 2 MiB of contents (`siteFileLimits`), as base64, well under the 5 MiB a Convex function in
+   Node.js takes ([Convex's limits](https://docs.convex.dev/production/state/limits)). The deploy checks each file's
+   blob the connector answers against the bytes it sent;
+4. runs `publish` with every file of the site (`{ files: [{ path, sha }], message, expectedHeadSha }`), where
+   `expectedHeadSha` is what `publishedFiles` read. The connector commits exactly those files on that head, so a deploy
+   that ran meanwhile is never overwritten, and answers the new commit;
+5. runs `publication` with that commit until GitHub Pages serves it or its build fails.
 
-The organization's server decides caller identity from the ID token's claims, never from what the job sends. It answers
-only a deploy job of Jive's shared pipeline (`jive-sh/jive/.github/workflows/reusable-pipeline.yml@refs/heads/main`),
-on `main`, after a push or a manual run, in one of the organization's repositories. A pull request's build gets
-nothing, and so does a job of any other workflow, branch or organization. Each answer is either what was asked for or
-`{"status":"refused","reason":…}`, and the deploy fails with that reason. When an HTTP 400, 401 or 403 comes without
-a reason the abstract can read, the deploy's error says so: the body is not JSON, or it is JSON in another shape.
+The organization's server decides who is asking from the ID token's claims, never from what the job sends. A deploy
+job is the repository (`repository:<id>`), and the organization's grant of `publish` on the repository's own site, pinned
+to its GitHub ID, is what lets it publish. A pull request's job, or a build's, is `ci-job:<id>`, which the connector
+refuses all three writes whatever it was granted. When a step is refused, `jive` exits non-zero and the deploy fails,
+quoting what it printed.
 
 ## Limitations and open questions
 
 - **Pages must already be set up on the repository and granted for `publish`.** A deploy job's grant is `publish` on
   its own `site` resource (`static-site-host.site`), the narrowest permission the static-site-host provider declares.
-  Creating a Pages site or changing its source takes `administer` (handled by `sites.setup` during organization deploy).
-- **The organization's server must expose Jive's generic connector CI routes** (`/ci/connectors/discover`,
-  `/ci/connectors/issue`, and `/ci/connectors/call` with `sites.publication` enabled) and have a connected
-  `jive-connector-github` (`>= 0.9.0`) connection. The abstract uses the recorded hosted Convex URL to find these
-  routes, mapping `.convex.cloud` to `.convex.site`.
-- **The abstract looks up the organization named after the repository's GitHub owner.** Jive's main server uses the
-  repository's registration when it exists. For an unregistered repository, it uses the organization bound to the
-  repository's GitHub owner ID. The resolved organization must match the requested name.
+  Creating a Pages site or changing its source takes `administer`, which `sites.setup` uses during the organization's
+  deploy. So does changing the domain: a `CNAME` naming another domain than the site's, or a site served at a domain
+  dropping its `CNAME`, is refused.
+- **The organization must have a connected `jive-connector-github` 0.11.0 or later**, implementing
+  `jive-resource-provider-static-site-host` 0.3.0. An older connector answers that `static-site-host.site` has no
+  action `publishedFiles`.
+- **A file may be at most 2 MiB and a site at most 5,000 files**, what one `stageFiles` call and one `publish` manifest
+  carry. The deploy refuses a larger site before it asks anything.
+- **GitHub limits how many objects an account creates.** Text files go to GitHub in one request per staging call, and
+  any other file is one request of its own, counted against GitHub's
+  [secondary rate limits](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api) (80
+  content-creating requests a minute). The connector waits out a short limit, so a first deploy of a site with
+  hundreds of images can be slow or fail; a later deploy stages only what changed.
 - **https is not enforced.** "Enforce HTTPS" is a Pages setting that needs `administer` as well.
 - **The DNS record is not created.** `domain` makes GitHub Pages serve the site there; the record pointing the
   domain at GitHub Pages is yours to create at your DNS provider.
@@ -177,6 +179,10 @@ a reason the abstract can read, the deploy's error says so: the body is not JSON
 - **One owner's site.** A repository named `<owner>.github.io` is the owner's own site and is served at its root;
   every other repository is served under `/<repository>/`, so a site without a domain must be built for that base
   path (Astro's `base`, Vite's `base`).
+
+Versions 0.5.0 to 0.7.0 asked the organization for an SSH deploy key and pushed `gh-pages` themselves. GitHub refuses
+deploy keys in an organization that disables them (`deploy_keys_enabled_for_repositories: false`, as jive-sh does), and
+a key put a credential that writes to GitHub in the job.
 
 ## How it is tested
 
@@ -187,23 +193,20 @@ or any Jive server:
 
 - Unit and integration tests (`src/**/*.test.ts`) cover:
   - the manifest's rules, the site URLs, and the scaffold, whose `package.json` passes every rule and needs no secret;
-  - the site's build of a real folder, with a fake build script: the `CNAME` it writes, replaces or removes, and `files`
-    rejecting symbolic links and `.git` metadata;
-  - `GITHUB_PAGES_REPOSITORY` and `GITHUB_PAGES_BRANCH` validation, GitHub SSH remote construction, `GIT_SSH_COMMAND`
-    quoting and host-key pinning, and private-key redaction;
-  - real `git` commits and pushes against a local bare repository: first deploy and incremental deploy history,
-    deletion of stale files, `.nojekyll` preservation, `0600` key file permissions during push, guaranteed temp-dir
-    and key cleanup on both success and push failure, private-key redaction in errors, isolation from caller
-    `GIT_DIR` / `main`, and rejection of invalid repository/branch inputs;
-  - `OrganizationSitesImpl` over real HTTP against a local stand-in for GitHub's ID token endpoint and an
-    organization's `/ci/connectors/discover`, `/ci/connectors/issue`, and `/ci/connectors/call` endpoints;
-  - `DeployerImpl` against fake modules and a test clock, plus an end-to-end integration test combining real `Site`,
-    real `OrganizationSites` HTTP, and a real local bare Git repository push followed by `sites.publication` polling;
-  - the organization directory against fake modules and Convex HTTP calls against a local stand-in.
-- `test/hooks.test.ts` runs `get-config`, `build`, `deploy:plan`, `upload-artifacts` and `deploy`'s ID token check
-  through the CLI from source against the fixture site in `test/fixture`. It also runs `create`, then the new package's
-  own build, audit and `dev`.
+  - the site's build of a real folder, with a fake build script: the `CNAME` it writes, replaces or removes, `files`
+    rejecting symbolic links and `.git` metadata, and each file's blob SHA-1 checked against `git hash-object`;
+  - `JiveCliImpl` running a real process: a `jive` on `PATH` recording its arguments and input file, its refusals and
+    output that isn't JSON, and the pinned `bun x @jive-sh/jive@0.37.0` for a job without one;
+  - `StaticSiteHostImpl` against a recording of the command line: each action's input, a `null` head, each answer's
+    shape, a site the host has no record of, and staged blobs that don't match their bytes;
+  - `DeployerImpl` against fake modules and a test clock: a first deploy, a later one staging only changed contents
+    once each, a site already served, staging in several calls by count and by bytes, the limits, each step's failure
+    stopping the deploy, a failed build and the timeout; and the batching rule over random sites.
+- `test/hooks.test.ts` runs `get-config`, `build`, `deploy:plan`, `upload-artifacts` and `deploy` through the CLI from
+  source against the fixture site in `test/fixture`. `deploy` runs against a `jive` on `PATH` that stands in for the
+  organization (`test/fake-jive.ts`), keeping the site's files between deploys: a first deploy, a second that stages
+  nothing, a refusal and a failed build. It also runs `create`, then the new package's own build, audit and `dev`.
 
-What only a consumer's pipeline can test: that the organization's server accepts its deploy job and refuses the rest,
-that its GitHub connector mints and revokes the deploy key against live GitHub, that GitHub Pages builds the pushed
-commit, and how long a real build takes.
+What only a consumer's pipeline can test: that the organization's server and its GitHub connector accept the deploy
+job and refuse the rest, that `bun x @jive-sh/jive@0.37.0` signs in as the job, that the connector writes the files to
+`gh-pages` on live GitHub, that GitHub Pages builds the commit, and how long a real build takes.

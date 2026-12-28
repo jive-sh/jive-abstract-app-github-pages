@@ -3,9 +3,10 @@ import { implementing, type EffectGen } from "effective-modules";
 import { OSPlatform, SPAWN_PROCESS_DEFAULTS } from "jive-abstract-library";
 import { join, posix } from "node:path";
 import { SITE_FILES, SITE_INDEX_FILE } from "../../common/constants";
+import { gitBlobSha } from "../../common/git-blob";
 import { ABSTRACT_KEY, type AppGithubPagesConfig } from "../../public/manifest";
 import { appGithubPagesModules } from "../index";
-import type { ISite } from "./interface";
+import type { BuiltFile, ISite } from "./interface";
 
 export class SiteImpl extends implementing(appGithubPagesModules.Site).uses(OSPlatform, FileSystem.FileSystem) implements ISite {
   *build(config: AppGithubPagesConfig): EffectGen<void, string> {
@@ -76,6 +77,24 @@ export class SiteImpl extends implementing(appGithubPagesModules.Site).uses(OSPl
       relative: "",
     });
     return [...discovered].sort();
+  }
+
+  *blobs(config: AppGithubPagesConfig): EffectGen<ReadonlyArray<BuiltFile>, string> {
+    const built: Array<BuiltFile> = [];
+    // One file in memory at a time: a site may be larger than is worth holding whole.
+    for (const path of yield* this.files(config)) {
+      const bytes = yield* this.contents(config, path);
+      built.push({ path, sha: gitBlobSha(bytes), size: bytes.byteLength });
+    }
+    return built;
+  }
+
+  *contents(config: AppGithubPagesConfig, path: string): EffectGen<Uint8Array, string> {
+    const file = join(config.outputDir, path);
+    return yield* pipe(
+      this.getDependency(FileSystem.FileSystem).readFile(file),
+      Effect.mapError((e) => `Cannot read ${file}: ${e.message}`),
+    );
   }
 
   /** Every file under `root`/`relative`, as a path relative to `root` with "/" between folders. */

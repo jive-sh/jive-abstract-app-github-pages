@@ -282,3 +282,26 @@ describe("files", () => {
     );
   });
 });
+
+describe("blobs and contents", () => {
+  test("names each file by the blob git itself makes of it, with its size, in the order files lists them", function* () {
+    // An image whose bytes aren't text, and an empty file: git hashes both as they are.
+    writeFileSync(join(outputDir, "logo.png"), new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x00, 0xff, 0x0d, 0x0a]));
+    const result = yield* run((site) => site.blobs(config));
+    if (result._tag !== "Success") throw new Error(JSON.stringify(result));
+    const listed = yield* listFiles();
+    expect(result.success.map(({ path }) => path)).toEqual(listed._tag === "Success" ? [...listed.success] : []);
+    for (const { path, sha, size } of result.success) {
+      const hashed = Bun.spawnSync(["git", "hash-object", "--no-filters", join(outputDir, path)], { stdout: "pipe" });
+      expect({ path, sha, size }).toEqual({ path, sha: hashed.stdout.toString().trim(), size: readFileSync(join(outputDir, path)).byteLength });
+    }
+  });
+
+  test("reads a file's bytes by its path from outputDir", function* () {
+    const result = yield* run((site) => site.contents(config, "guides/start/index.html"));
+    expect(result).toEqual(expect.objectContaining({ _tag: "Success", success: new TextEncoder().encode("<h1>Start</h1>") }));
+    expect(yield* run((site) => site.contents(config, "missing.html"))).toEqual(
+      expect.objectContaining({ _tag: "Failure", failure: expect.stringContaining(`Cannot read ${join(outputDir, "missing.html")}`) }),
+    );
+  });
+});
