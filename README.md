@@ -44,7 +44,7 @@ the same thing is `jive-app-github-pages create <directory>`.
   },
   "devDependencies": {
     "@types/bun": "^1.3.14",
-    "jive-abstract-app-github-pages": "^0.8.0",
+    "jive-abstract-app-github-pages": "^0.8.1",
   },
   "jive": {
     "cicd": {
