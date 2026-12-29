@@ -7,7 +7,7 @@ import { AppGithubPagesModules, appGithubPagesModules } from "../index";
 import { JIVE_CLI_PACKAGE, JIVE_CLI_TIMEOUT_MS, JiveCliImpl } from "./impl";
 import type { OrganizationAction } from "./interface";
 
-/** JiveCliImpl for a job without a `jive` of its own: the pinned release it runs through `bun x`, and what it makes of each answer. */
+/** JiveCliImpl for a job without a `jive` of its own: the CLI package it runs through `bun x`, and what it makes of each answer. */
 
 const action: OrganizationAction = { organization: "jive-sh", resource: "static-site-host.site", action: "publishedFiles", input: { id: "jive-sh/docs" } };
 
@@ -44,10 +44,10 @@ const platform = (maybeJive: Option.Option<string>, answer: (input: SpawnProcess
   return { layer, spawned };
 };
 
-const VERSION: ProcessResult = { exitCode: 0, stdout: "0.37.0\n", stderr: "" };
+const VERSION: ProcessResult = { exitCode: 0, stdout: "0.42.1\n", stderr: "" };
 const isVersion = ({ args }: SpawnProcessInput) => args.includes("--version");
 
-/** OSPlatform as a job without `jive` on PATH has it: `--version` answers the pinned release, any action answers `answer`. */
+/** OSPlatform as a job without `jive` on PATH has it: `--version` answers the CLI version, any action answers `answer`. */
 const withoutJive = (answer: ProcessResult) => platform(Option.none(), (input) => (isVersion(input) ? VERSION : answer));
 
 /** What the abstract ran, without the temporary input file's path. */
@@ -55,6 +55,10 @@ const ran = (spawned: ReadonlyArray<SpawnProcessInput>) =>
   spawned.map(({ command, args, maybeTimeoutMs, stdout, stderr }) => ({ command, args: args.slice(0, 8), maybeTimeoutMs, stdout, stderr }));
 
 describe("a job without a jive of its own", () => {
+  test("uses unpinned @jive-sh/jive so deploy jobs track current CLI and organization protocol changes", () => {
+    expect(JIVE_CLI_PACKAGE).toBe("@jive-sh/jive");
+  });
+
   test(`installs ${JIVE_CLI_PACKAGE} through bun x once, then runs each action through it for at most ten minutes`, async () => {
     const { layer, spawned } = withoutJive({ exitCode: 0, stdout: '{"status":"served"}\n', stderr: "Resolving dependencies\n" });
     const twice = Effect.runPromise(
@@ -114,7 +118,7 @@ describe("a job without a jive of its own", () => {
 });
 
 describe("a job with a jive of its own", () => {
-  test("runs each action through it, without installing the pinned release", async () => {
+  test("runs each action through it, without installing the CLI via bun x", async () => {
     const { layer, spawned } = platform(Option.some("/usr/local/bin/jive"), () => ({ exitCode: 0, stdout: '{"files":[]}', stderr: "" }));
     expect(await run(layer)).toEqual(Result.succeed({ files: [] }));
     expect(spawned.map(({ command, args }) => ({ command, args: args.slice(0, 6) }))).toEqual([

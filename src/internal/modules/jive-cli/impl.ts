@@ -6,11 +6,11 @@ import { appGithubPagesModules } from "../index";
 import type { IJiveCli, OrganizationAction } from "./interface";
 
 /**
- * The release of Jive's command line a job runs when it has no `jive` of its own, as the shared pipeline's telemetry
+ * Jive's command-line package a job runs when it has no `jive` of its own, as the shared pipeline's telemetry
  * does (`bunx @jive-sh/jive`): its `org <organization> on` signs in as the job with the job's ID token. A build agent
  * runs it without registering its daemon (`CI` is set).
  */
-export const JIVE_CLI_PACKAGE = "@jive-sh/jive@0.37.0";
+export const JIVE_CLI_PACKAGE = "@jive-sh/jive";
 /** How long one action may take before the deploy stops waiting for it. */
 export const JIVE_CLI_TIMEOUT_MS = 10 * 60 * 1000;
 /** The most of what the command printed on stderr that a failure quotes, from its end. */
@@ -28,18 +28,18 @@ const exitFailure = (command: string, { exitCode, stderr }: ProcessResult): stri
 
 export class JiveCliImpl extends implementing(appGithubPagesModules.JiveCli).uses(OSPlatform, FileSystem.FileSystem) implements IJiveCli {
   /**
-   * Whether this instance already ran the pinned release once on its own, so `bun x` has installed it. Its first run in a
+   * Whether this instance already ran `@jive-sh/jive` once on its own, so `bun x` has installed it. Its first run in a
    * fresh job also runs the package's install script, which prints to stdout ahead of the command's own answer.
    */
-  private installedPinnedRelease = false;
+  private installedCli = false;
 
   *on(action: OrganizationAction): EffectGen<unknown, string> {
     const { OSPlatform: os } = this.dependencies;
     const fs = this.getDependency(FileSystem.FileSystem);
     const command = `jive org ${action.organization} on ${action.resource} ${action.action}`;
-    // A `jive` the job has is the one it signed in with; else the pinned release, as the pipeline's telemetry runs it.
+    // A `jive` the job has is the one it signed in with; else `@jive-sh/jive` via `bun x`, as the pipeline's telemetry runs it.
     const maybeJive = yield* os.findExecutable("jive");
-    if (Option.isNone(maybeJive)) yield* this.installPinnedRelease();
+    if (Option.isNone(maybeJive)) yield* this.installCli();
     return yield* Effect.scoped(
       Effect.gen(function* () {
         const folder = yield* pipe(
@@ -72,9 +72,9 @@ export class JiveCliImpl extends implementing(appGithubPagesModules.JiveCli).use
     );
   }
 
-  /** Has `bun x` install the pinned release, once per instance, so what its install script prints never reaches an action's stdout. */
-  private *installPinnedRelease(): EffectGen<void, string> {
-    if (this.installedPinnedRelease) return;
+  /** Has `bun x` install `@jive-sh/jive`, once per instance, so what its install script prints never reaches an action's stdout. */
+  private *installCli(): EffectGen<void, string> {
+    if (this.installedCli) return;
     const result = yield* this.dependencies.OSPlatform.spawnProcess({
       ...SPAWN_PROCESS_DEFAULTS,
       command: "bun",
@@ -82,6 +82,6 @@ export class JiveCliImpl extends implementing(appGithubPagesModules.JiveCli).use
       maybeTimeoutMs: Option.some(JIVE_CLI_TIMEOUT_MS),
     });
     if (result.exitCode !== 0) return yield* Effect.fail(exitFailure(`bun x ${JIVE_CLI_PACKAGE} --version`, result));
-    this.installedPinnedRelease = true;
+    this.installedCli = true;
   }
 }

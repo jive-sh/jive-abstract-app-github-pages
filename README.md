@@ -44,7 +44,7 @@ the same thing is `jive-app-github-pages create <directory>`.
   },
   "devDependencies": {
     "@types/bun": "^1.3.14",
-    "jive-abstract-app-github-pages": "^0.10.0",
+    "jive-abstract-app-github-pages": "^0.10.1",
   },
   "jive": {
     "app-github-pages": {
@@ -120,7 +120,7 @@ organization's [GitHub connector](https://github.com/jive-sh/jive-connector-gith
 writes the files to `gh-pages` itself. No Convex storage, archive or deploy key is involved.
 
 The deploy runs Jive's command line, `jive org <owner> on static-site-host.site <action> --input @<file>`, for each
-step. It runs the job's own `jive` when one is on `PATH`, and otherwise `bun x @jive-sh/jive@0.37.0`, as the shared
+step. It runs the job's own `jive` when one is on `PATH`, and otherwise `bun x @jive-sh/jive`, as the shared
 pipeline's telemetry does. The command line signs in as the job with its GitHub Actions ID token, finds the
 organization's server and the connection bound to the repository, and prints the connector's answer. `<owner>` is
 the repository's GitHub owner in lowercase, `jive-sh` for `jive-sh/docs`, and the site is `<owner>/<repository>`.
@@ -184,7 +184,7 @@ or any Jive server:
   - the site's build of a real folder, with a fake build script: the `CNAME` it writes, replaces or removes, `files`
     rejecting symbolic links and `.git` metadata, and each file's blob SHA-1 checked against `git hash-object`;
   - `JiveCliImpl` running a real process: a `jive` on `PATH` recording its arguments and input file, its refusals and
-    output that isn't JSON, and the pinned `bun x @jive-sh/jive@0.37.0` for a job without one;
+    output that isn't JSON, and `bun x @jive-sh/jive` for a job without one;
   - `StaticSiteHostImpl` against a recording of the command line: each action's input, a `null` head, each answer's
     shape, a site the host has no record of, and staged blobs that don't match their bytes;
   - `DeployerImpl` against fake modules and a test clock: a first deploy, a later one staging only changed contents
@@ -196,5 +196,5 @@ or any Jive server:
   nothing, a refusal and a failed build. It also runs `create`, then the new package's own build, audit and `dev`.
 
 What only a consumer's pipeline can test: that the organization's server and its GitHub connector accept the deploy
-job and refuse the rest, that `bun x @jive-sh/jive@0.37.0` signs in as the job, that the connector writes the files to
+job and refuse the rest, that `bun x @jive-sh/jive` signs in as the job, that the connector writes the files to
 `gh-pages` on live GitHub, that GitHub Pages builds the commit, and how long a real build takes.
