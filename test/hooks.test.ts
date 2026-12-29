@@ -192,7 +192,7 @@ describe("create", () => {
       env: {},
     });
     expect({ exitCode, stderr: exitCode === 0 ? "" : stderr }).toEqual({ exitCode: 0, stderr: "" });
-    expect(readdirSync(created).sort()).toEqual([".github", ".gitignore", "README.md", "package.json", "src", "tsconfig.json"]);
+    expect(readdirSync(created).sort()).toEqual([".github", ".gitignore", "README.md", "package.json", "renovate.json", "src", "tsconfig.json"]);
 
     // Its hooks name the installed CLI; run this checkout's instead, as an install of this version would.
     const packageJson = Schema.decodeUnknownSync(Schema.fromJsonString(PackageJsonSchema))(readFileSync(join(created, "package.json"), "utf8"));

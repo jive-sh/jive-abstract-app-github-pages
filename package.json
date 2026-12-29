@@ -2,7 +2,7 @@
   "$schema": "./package.schema.json",
   "license": "MIT",
   "name": "jive-abstract-app-github-pages",
-  "version": "0.8.1",
+  "version": "0.9.0",
   "description": "Jive abstract for static sites served by GitHub Pages: builds the site, publishes it through its Jive organization's static-site-host connector (jive org <owner> on static-site-host.site), and waits until GitHub Pages serves it",
   "type": "module",
   "peerDependencies": {
@@ -13,7 +13,7 @@
     "@effect/platform-bun": "^4.0.0",
     "convex": "1.51.1",
     "effective-modules": "0.3.1-effect4",
-    "jive-abstract-library": "0.25.0",
+    "jive-abstract-library": "0.30.1",
     "jive-resource-provider-static-site-host": "0.3.0"
   },
   "devDependencies": {

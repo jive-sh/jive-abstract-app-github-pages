@@ -66,6 +66,11 @@ const PIPELINE_YML = lines(
   "    secrets: inherit",
 );
 
+const RENOVATE_JSON = json({
+  $schema: "https://docs.renovatebot.com/renovate-schema.json",
+  extends: ["github>jive-sh/.github"],
+});
+
 const GITIGNORE = lines("node_modules", "dist", ".DS_Store", "package.schema.json");
 
 /**
@@ -157,6 +162,7 @@ export function scaffoldFiles(input: ScaffoldInput): ScaffoldFiles {
       },
     }),
     ".gitignore": GITIGNORE,
+    "renovate.json": RENOVATE_JSON,
     ".github/workflows/pipeline.yml": PIPELINE_YML,
     "tsconfig.json": TSCONFIG,
     "src/index.html": indexHtml(input),
