@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { Option, Schema, Struct } from "effect";
-import { AppGithubPagesSchema, PackageJsonSchema, crossFieldErrors, siteDeployTarget } from "./manifest";
+import { AppGithubPagesSchema, PackageJsonSchema, crossFieldErrors, resolvedSiteDeployTarget, siteDeployTarget } from "./manifest";
 
-function manifestWith(overrides: { readonly cicd: object; readonly site: object }) {
+function legacyManifestWith(overrides: { readonly cicd: object; readonly site: object }) {
   return {
     $schema: "./package.schema.json",
     name: "@jive-sh/docs",
@@ -30,14 +30,50 @@ function manifestWith(overrides: { readonly cicd: object; readonly site: object 
   };
 }
 
+function planManifestWith(site: object = {}) {
+  return {
+    $schema: "./package.schema.json",
+    name: "@jive-sh/docs",
+    version: "0.1.0",
+    license: "MIT",
+    scripts: {
+      ...Object.fromEntries(
+        ["build:plan", "build", "audit", "deploy:plan", "upload-artifacts", "deploy"].map((hook) => [
+          `jive:cicd:${hook}`,
+          `jive-app-github-pages cicd ${hook.replace(":", "-")}`,
+        ]),
+      ),
+      build: "astro build",
+    },
+    jive: {
+      "app-github-pages": { buildScript: "build", outputDir: "dist", domain: "docs.jive.sh", ...site },
+    },
+  };
+}
+
 const decode = Schema.decodeUnknownSync(PackageJsonSchema);
-const manifest = manifestWith({ cicd: {}, site: {} });
-const withCicd = (cicd: object) => manifestWith({ cicd, site: {} });
-const withSite = (site: object) => manifestWith({ cicd: {}, site });
+const manifest = legacyManifestWith({ cicd: {}, site: {} });
+const withCicd = (cicd: object) => legacyManifestWith({ cicd, site: {} });
+const withSite = (site: object) => legacyManifestWith({ cicd: {}, site });
 const deploy = (branches: object, previews = false) => ({ deploy: { verb: "Deploy to", branches, previews, sequentially: true } });
 
 describe("schema", () => {
-  test("decodes a valid manifest, the domain as an Option", () => {
+  test("decodes a valid migrated plan-mode manifest without jive.cicd", () => {
+    const decoded = decode(planManifestWith());
+    expect(decoded.jive.cicd).toEqual(Option.none());
+    expect(decoded.jive["app-github-pages"]).toEqual({ buildScript: "build", outputDir: "dist", domain: Option.some("docs.jive.sh") });
+    expect(crossFieldErrors(decoded)).toEqual([]);
+    expect(resolvedSiteDeployTarget(decoded.jive.cicd)).toEqual(Option.some({ branch: "main", environment: "Production" }));
+  });
+
+  test("rejects a manifest that omits both jive:cicd:build:plan and jive.cicd", () => {
+    const raw = legacyManifestWith({ cicd: {}, site: {} });
+    expect(() => decode({ ...raw, jive: { "app-github-pages": raw.jive["app-github-pages"] } })).toThrow(
+      'jive.cicd is required when scripts does not define "jive:cicd:build:plan"',
+    );
+  });
+
+  test("decodes a valid legacy manifest, the domain as an Option", () => {
     const decoded = decode(manifest);
     expect(decoded.jive["app-github-pages"]).toEqual({ buildScript: "build", outputDir: "dist", domain: Option.some("docs.jive.sh") });
     const withoutDomain = Schema.decodeUnknownSync(Schema.fromJsonString(AppGithubPagesSchema))('{"buildScript":"build","outputDir":"dist","domain":null}');
@@ -69,13 +105,18 @@ describe("schema", () => {
 });
 
 describe("crossFieldErrors", () => {
-  test("passes a valid manifest", () => {
+  test("passes a valid legacy manifest", () => {
     expect(crossFieldErrors(decode(manifest))).toEqual([]);
   });
 
-  test("passes a manifest that leaves out requiredSecrets, which needs none", () => {
+  test("passes a legacy manifest that leaves out requiredSecrets, which needs none", () => {
     const { scripts, jive } = decode(manifest);
-    expect(crossFieldErrors({ scripts, jive: { ...jive, cicd: Struct.omit(jive.cicd, ["requiredSecrets"]) } })).toEqual([]);
+    expect(
+      crossFieldErrors({
+        scripts,
+        jive: { ...jive, cicd: Option.map(jive.cicd, (cicd) => Struct.omit(cicd, ["requiredSecrets"])) },
+      }),
+    ).toEqual([]);
   });
 
   test.each([
@@ -91,20 +132,28 @@ describe("crossFieldErrors", () => {
     expect(crossFieldErrors(decode(withCicd(cicd)))).toEqual([expect.stringContaining(error)]);
   });
 
-  test("refuses a buildScript that is missing or is a hook", () => {
+  test("refuses a buildScript that is missing or is a hook in both plan and legacy manifests", () => {
     expect(crossFieldErrors(decode(withSite({ buildScript: "compile" })))).toEqual([
       expect.stringContaining('"compile", which is not a script in package.json'),
     ]);
     expect(crossFieldErrors(decode(withSite({ buildScript: "jive:cicd:build" })))).toEqual([expect.stringContaining("a hook script")]);
+    expect(crossFieldErrors(decode(planManifestWith({ buildScript: "compile" })))).toEqual([
+      expect.stringContaining('"compile", which is not a script in package.json'),
+    ]);
+    expect(crossFieldErrors(decode(planManifestWith({ buildScript: "jive:cicd:build:plan" })))).toEqual([expect.stringContaining("a hook script")]);
   });
 
-  test("allows a package that never deploys", () => {
+  test("allows a legacy package that never deploys", () => {
     const decoded = decode(withCicd(deploy({})));
     expect(crossFieldErrors(decoded)).toEqual([]);
-    expect(siteDeployTarget(decoded.jive.cicd)).toEqual(Option.none());
+    const cicd = Option.getOrThrow(decoded.jive.cicd);
+    expect(siteDeployTarget(cicd)).toEqual(Option.none());
+    expect(resolvedSiteDeployTarget(decoded.jive.cicd)).toEqual(Option.none());
   });
 
   test("names the one deploy target", () => {
-    expect(siteDeployTarget(decode(manifest).jive.cicd)).toEqual(Option.some({ branch: "main", environment: "Production" }));
+    const cicd = Option.getOrThrow(decode(manifest).jive.cicd);
+    expect(siteDeployTarget(cicd)).toEqual(Option.some({ branch: "main", environment: "Production" }));
+    expect(resolvedSiteDeployTarget(Option.some(cicd))).toEqual(Option.some({ branch: "main", environment: "Production" }));
   });
 });

@@ -5,7 +5,7 @@
   "license": "MIT",
   "type": "module",
   "scripts": {
-    "jive:cicd:get-config": "bun ../../src/entrypoints/jive-app-github-pages.ts cicd get-config",
+    "jive:cicd:build:plan": "bun ../../src/entrypoints/jive-app-github-pages.ts cicd build-plan",
     "jive:cicd:build": "bun ../../src/entrypoints/jive-app-github-pages.ts cicd build",
     "jive:cicd:audit": "bun ../../src/entrypoints/jive-app-github-pages.ts cicd audit",
     "jive:cicd:deploy:plan": "bun ../../src/entrypoints/jive-app-github-pages.ts cicd deploy-plan",
@@ -14,21 +14,6 @@
     "build": "bun build ./src/index.html --outdir dist"
   },
   "jive": {
-    "cicd": {
-      "deploy": {
-        "verb": "Deploy to",
-        "branches": {
-          "main": [
-            "Production"
-          ]
-        },
-        "previews": false,
-        "sequentially": true
-      },
-      "runsOnPullRequests": true,
-      "runsOn": "ubuntu-latest",
-      "requiredSecrets": []
-    },
     "app-github-pages": {
       "buildScript": "build",
       "outputDir": "dist",

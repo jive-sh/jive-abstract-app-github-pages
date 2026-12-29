@@ -32,7 +32,7 @@ const encodeSite = Schema.encodeSync(AppGithubPagesSchema, {
   disableChecks: true,
 });
 
-/** The hook each `jive:cicd:*` script runs: the script's name after the prefix, with `deploy:plan` as `deploy-plan`. */
+/** The hook each `jive:cicd:*` script runs: the script's name after the prefix, with `build:plan` and `deploy:plan` as `build-plan` and `deploy-plan`. */
 function hookCommand(script: (typeof REQUIRED_SCRIPTS)[number]): string {
   return `${CLI_CMD_NAME} cicd ${script.slice("jive:cicd:".length).replace(":", "-")}`;
 }
@@ -143,17 +143,6 @@ export function scaffoldFiles(input: ScaffoldInput): ScaffoldFiles {
         [ABSTRACT_PACKAGE_NAME]: `^${input.abstractVersion}`,
       },
       jive: {
-        cicd: {
-          deploy: {
-            verb: "Deploy to",
-            branches: { main: ["Production"] },
-            previews: false,
-            sequentially: true,
-          },
-          runsOnPullRequests: true,
-          runsOn: "ubuntu-latest",
-          requiredSecrets: [],
-        },
         [ABSTRACT_KEY]: encodeSite({
           buildScript: "build",
           outputDir: "dist",

@@ -33,20 +33,14 @@ const packageJson = Effect.orDie(
     license: "MIT",
     scripts: {
       ...Object.fromEntries(
-        ["get-config", "build", "audit", "deploy:plan", "upload-artifacts", "deploy"].map((hook) => [
+        ["build:plan", "build", "audit", "deploy:plan", "upload-artifacts", "deploy"].map((hook) => [
           `jive:cicd:${hook}`,
-          `jive-app-github-pages cicd ${hook}`,
+          `jive-app-github-pages cicd ${hook.replace(":", "-")}`,
         ]),
       ),
       build: "astro build",
     },
     jive: {
-      cicd: {
-        deploy: { verb: "Deploy to", branches: { main: ["Production"] }, previews: false, sequentially: true },
-        runsOnPullRequests: true,
-        runsOn: "ubuntu-latest",
-        requiredSecrets: [],
-      },
       "app-github-pages": { buildScript: "build", outputDir: "dist", domain: "docs.jive.sh" },
     },
   }),

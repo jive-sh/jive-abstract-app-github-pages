@@ -84,6 +84,12 @@ function deployTargets(cicd: CicdConfig): ReadonlyArray<DeployTarget> {
   return Object.entries(cicd.deploy.branches).flatMap(([branch, environments]) => environments.map((environment) => ({ branch, environment })));
 }
 
+/** Default plan-mode GitHub Pages deployment settings when a migrated package omits the legacy `jive.cicd` block. */
+export const DEFAULT_DEPLOY_BRANCH = "main";
+export const DEFAULT_DEPLOY_ENVIRONMENT = "Production";
+export const DEFAULT_DEPLOY_VERB = "Deploy to";
+export const DEFAULT_RUNNER = "ubuntu-latest";
+
 /**
  * Where the site deploys, once `crossFieldErrors` has passed, which leaves at most one: a repository has one GitHub
  * Pages site. None when `cicd.deploy.branches` is `{}`.
@@ -93,27 +99,41 @@ export function siteDeployTarget(cicd: CicdConfig): Option.Option<DeployTarget> 
 }
 
 /**
+ * Resolves the site's deploy target: honors legacy `jive.cicd.deploy.branches` when present (including `{}` for no
+ * deploy), and defaults to `Production` on `main` for migrated plan-mode packages without `jive.cicd`.
+ */
+export function resolvedSiteDeployTarget(maybeCicd: Option.Option<CicdConfig>): Option.Option<DeployTarget> {
+  return Option.match(maybeCicd, {
+    onNone: () => Option.some({ branch: DEFAULT_DEPLOY_BRANCH, environment: DEFAULT_DEPLOY_ENVIRONMENT }),
+    onSome: (cicd) => siteDeployTarget(cicd),
+  });
+}
+
+/**
  * Rules that span `cicd`, `scripts` and `app-github-pages`, which no field-level check can see. Returned as one
  * message per broken rule, so a manifest that breaks several is fixed in one pass.
  */
 export function crossFieldErrors(packageJson: Pick<PackageJson, "scripts" | "jive">): ReadonlyArray<string> {
-  const { cicd } = packageJson.jive;
+  const { cicd: maybeCicd } = packageJson.jive;
   const { buildScript } = packageJson.jive[ABSTRACT_KEY];
   const errors: Array<string> = [];
 
-  if (cicd.deploy.previews) {
-    errors.push("cicd.deploy.previews must be false: a repository has one GitHub Pages site, so a pull request has no site of its own to deploy to");
-  }
-  const targets = deployTargets(cicd);
-  if (targets.length > 1) {
-    errors.push(
-      `cicd.deploy.branches must deploy at most one environment from one branch, since a repository has one GitHub Pages site; it deploys ${targets.map(({ branch, environment }) => `"${environment}" from "${branch}"`).join(", ")}`,
-    );
-  }
-  if (Option.exists(Option.fromUndefinedOr(cicd.requiredSecrets), (secrets) => secrets.includes(RETIRED_DEPLOY_TOKEN_SECRET))) {
-    errors.push(
-      `cicd.requiredSecrets must not list "${RETIRED_DEPLOY_TOKEN_SECRET}": the organization's static-site-host connector publishes the site, so the deploy needs no repository secret, and the deploy job would fail asking Jive for one; remove it, and the repository's secret of that name`,
-    );
+  if (Option.isSome(maybeCicd)) {
+    const cicd = maybeCicd.value;
+    if (cicd.deploy.previews) {
+      errors.push("cicd.deploy.previews must be false: a repository has one GitHub Pages site, so a pull request has no site of its own to deploy to");
+    }
+    const targets = deployTargets(cicd);
+    if (targets.length > 1) {
+      errors.push(
+        `cicd.deploy.branches must deploy at most one environment from one branch, since a repository has one GitHub Pages site; it deploys ${targets.map(({ branch, environment }) => `"${environment}" from "${branch}"`).join(", ")}`,
+      );
+    }
+    if (Option.exists(Option.fromUndefinedOr(cicd.requiredSecrets), (secrets) => secrets.includes(RETIRED_DEPLOY_TOKEN_SECRET))) {
+      errors.push(
+        `cicd.requiredSecrets must not list "${RETIRED_DEPLOY_TOKEN_SECRET}": the organization's static-site-host connector publishes the site, so the deploy needs no repository secret, and the deploy job would fail asking Jive for one; remove it, and the repository's secret of that name`,
+      );
+    }
   }
   if (buildScript.startsWith(HOOK_SCRIPT_PREFIX)) {
     errors.push(

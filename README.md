@@ -33,7 +33,7 @@ the same thing is `jive-app-github-pages create <directory>`.
   "license": "MIT",
   "type": "module",
   "scripts": {
-    "jive:cicd:get-config": "jive-app-github-pages cicd get-config",
+    "jive:cicd:build:plan": "jive-app-github-pages cicd build-plan",
     "jive:cicd:build": "jive-app-github-pages cicd build",
     "jive:cicd:audit": "jive-app-github-pages cicd audit",
     "jive:cicd:deploy:plan": "jive-app-github-pages cicd deploy-plan",
@@ -44,20 +44,9 @@ the same thing is `jive-app-github-pages create <directory>`.
   },
   "devDependencies": {
     "@types/bun": "^1.3.14",
-    "jive-abstract-app-github-pages": "^0.8.1",
+    "jive-abstract-app-github-pages": "^0.10.0",
   },
   "jive": {
-    "cicd": {
-      "deploy": {
-        "verb": "Deploy to",
-        "branches": { "main": ["Production"] },
-        "previews": false,
-        "sequentially": true,
-      },
-      "runsOnPullRequests": true,
-      "runsOn": "ubuntu-latest",
-      "requiredSecrets": [],
-    },
     "app-github-pages": {
       "buildScript": "build",
       "outputDir": "dist",
@@ -77,12 +66,11 @@ Every field is required, so the schema shows everything you can configure. `jive
 `package.schema.json` current, so your editor checks the block as you type it. The hooks also enforce rules that
 span fields:
 
-- `cicd.deploy.previews` is false, and `cicd.deploy.branches` deploys at most one environment from one branch: a
-  repository has one GitHub Pages site, so there is nowhere else to deploy to.
-- `cicd.requiredSecrets` doesn't list `GH_PAGES_DEPLOY_TOKEN`, the repository secret versions before 0.3.0 pushed
-  with: the deploy job would ask Jive for it and fail, since nothing issues it (see
-  [Who publishes the site](#who-publishes-the-site)).
 - `buildScript` names a script in `package.json`, and not a `jive:cicd:*` hook, which would loop.
+- Packages still using the transitional legacy `jive.cicd` block (and `jive:cicd:get-config`) must also keep
+  `cicd.deploy.previews` false, deploy at most one environment from one branch in `cicd.deploy.branches`, and omit
+  `GH_PAGES_DEPLOY_TOKEN` from `cicd.requiredSecrets` (the repository secret versions before 0.3.0 pushed with; see
+  [Who publishes the site](#who-publishes-the-site)).
 
 `jive-app-github-pages create <directory> [--name <package>] [--domain <hostname>] [--skip-install]` writes a package
 in this shape, with a one-page site in `src/index.html` built by Bun's HTML bundler, a `tsconfig.json`, its
@@ -114,10 +102,10 @@ Versions before 0.4.0 checked only the built site.
 
 | Hook               | Behavior                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `get-config`       | Prints the validated `jive` block as JSON.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `build:plan`       | Validates `package.json` and prints the plan-mode `BuildPlan` JSON (`tasks: [{ id: "base", runsOn: "ubuntu-latest", requiredSecrets: [] }]`, `ordering: "parallel"`, `assemble: { runsOn: "ubuntu-latest", requiredSecrets: [] }`). Legacy `get-config` remains available during transition for packages still declaring `jive.cicd`. |
 | `build`            | Runs `bun run <buildScript>` and checks it wrote `<outputDir>/index.html`. Then writes `CNAME` naming `domain`, or removes one when `domain` is null (with a warning naming what it replaced or removed), and writes an empty `.nojekyll`, which tells GitHub Pages the branch needs no Jekyll build. Jekyll would otherwise leave out every file and folder starting with `_`, such as Astro's `_astro/` ([Jekyll](https://docs.github.com/en/pages/setting-up-a-github-pages-site-with-jekyll/about-github-pages-and-jekyll)).                                                                                                                                       |
 | `audit`            | Type-checks, tests, lints and format-checks the package's own code (see [What the audit needs](#what-the-audit-needs)). Then checks the site has `index.html`, `.nojekyll`, and a `CNAME` exactly when `domain` is set, naming it.                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| `deploy:plan`      | Plans a deploy (`{"deploy":true,"url":…}`) to where the site is served: `https://<domain>/` once the domain answers over https with a valid certificate, `http://<domain>/` before (GitHub Pages issues the certificate only after the domain's DNS points at it), or `https://<owner>.github.io/<repository>/` without a domain.                                                                                                                                                                                                                                                                                                                                      |
+| `deploy:plan`      | In unified plan mode (`JIVE_DEPLOY_ENVIRONMENT` unset), inspects `JIVE_PIPELINE_CONTEXT` and prints a `UnifiedDeployPlan`: on `main` `COMMIT` or `DIRECT_WORKFLOW_RUN` events, plans a `Production` deploy with `requiredSecrets: []` to where the site is served (`https://<domain>/` once the domain answers over https with a valid certificate, `http://<domain>/` before, or `https://<owner>.github.io/<repository>/` without a domain); on pull requests or other branches, prints `{"tasks":[],"ordering":"sequential"}`. When `JIVE_DEPLOY_ENVIRONMENT` is set (legacy fallback), prints `{"deploy":true,"url":…}` for the configured environment. |
 | `upload-artifacts` | Nothing; the pipeline's artifact already carries `outputDir`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `deploy`           | Checks the site again and verifies `outputDir` holds only regular files and folders (no symlinks or `.git` metadata), within the static-site-host provider's limits. Then publishes it through the repository's Jive organization (see [Who publishes the site](#who-publishes-the-site)): reads what the site serves, stages only the files it doesn't, publishes the whole site in one commit on the head it read, and asks every 5 seconds whether GitHub Pages serves it, failing when its build fails or after 10 minutes. |
 
@@ -202,7 +190,7 @@ or any Jive server:
   - `DeployerImpl` against fake modules and a test clock: a first deploy, a later one staging only changed contents
     once each, a site already served, staging in several calls by count and by bytes, the limits, each step's failure
     stopping the deploy, a failed build and the timeout; and the batching rule over random sites.
-- `test/hooks.test.ts` runs `get-config`, `build`, `deploy:plan`, `upload-artifacts` and `deploy` through the CLI from
+- `test/hooks.test.ts` runs `build:plan`, `build`, unified and legacy `deploy:plan`, legacy `get-config`, `upload-artifacts` and `deploy` through the CLI from
   source against the fixture site in `test/fixture`. `deploy` runs against a `jive` on `PATH` that stands in for the
   organization (`test/fake-jive.ts`), keeping the site's files between deploys: a first deploy, a second that stages
   nothing, a refusal and a failed build. It also runs `create`, then the new package's own build, audit and `dev`.

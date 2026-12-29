@@ -1,7 +1,7 @@
 import { Array as Arr, Duration, Effect, Option } from "effect";
 import { implementing, type EffectGen } from "effective-modules";
 import { siteFileLimits } from "jive-resource-provider-static-site-host";
-import { ABSTRACT_KEY, siteDeployTarget, type AppGithubPagesConfig } from "../../public/manifest";
+import { ABSTRACT_KEY, resolvedSiteDeployTarget, type AppGithubPagesConfig } from "../../public/manifest";
 import { appGithubPagesModules } from "../index";
 import type { BuiltFile } from "../site/interface";
 import type { SiteAddress, SitePublication } from "../static-site-host/interface";
@@ -58,7 +58,7 @@ export class DeployerImpl
     const { context, environment } = input;
     const packageJson = yield* Package.load();
     const config = packageJson.jive[ABSTRACT_KEY];
-    const maybeTarget = siteDeployTarget(packageJson.jive.cicd);
+    const maybeTarget = resolvedSiteDeployTarget(packageJson.jive.cicd);
     if (Option.isNone(maybeTarget) || maybeTarget.value.environment !== environment) {
       return yield* Effect.fail(
         `"${environment}" is not the environment this package deploys its site to${Option.isSome(maybeTarget) ? ` ("${maybeTarget.value.environment}")` : "; cicd.deploy.branches deploys nothing"}`,

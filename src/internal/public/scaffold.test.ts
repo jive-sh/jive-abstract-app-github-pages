@@ -6,16 +6,18 @@ import { scaffoldFiles } from "./scaffold";
 
 /** One scaffolded file's text; a file the scaffold doesn't write fails the test. */
 const scaffolded = (path: string, maybeDomain: Option.Option<string>): string =>
-  pipe(scaffoldFiles({ packageName: "@acme/docs", domain: maybeDomain, abstractVersion: "0.1.0" }), Record.get(path), Option.getOrThrow);
+  pipe(scaffoldFiles({ packageName: "@acme/docs", domain: maybeDomain, abstractVersion: "0.10.0" }), Record.get(path), Option.getOrThrow);
 
 test.each([{ domain: Option.some("docs.example.com") }, { domain: Option.none<string>() }])(
   "a scaffolded package.json passes every manifest rule (domain $domain)",
   ({ domain }) => {
     const packageJson = Schema.decodeUnknownSync(Schema.fromJsonString(PackageJsonSchema))(scaffolded("package.json", domain));
     expect(crossFieldErrors(packageJson)).toEqual([]);
+    expect(packageJson.jive.cicd).toEqual(Option.none());
     expect(packageJson.jive["app-github-pages"].domain).toEqual(domain);
+    expect(Option.fromUndefinedOr(packageJson.scripts["jive:cicd:build:plan"])).toEqual(Option.some("jive-app-github-pages cicd build-plan"));
     expect(packageJson.scripts["jive:cicd:deploy:plan"]).toBe("jive-app-github-pages cicd deploy-plan");
-    expect(packageJson.devDependencies).toEqual(Option.some({ "@types/bun": "^1.3.14", "jive-abstract-app-github-pages": "^0.1.0" }));
+    expect(packageJson.devDependencies).toEqual(Option.some({ "@types/bun": "^1.3.14", "jive-abstract-app-github-pages": "^0.10.0" }));
   },
 );
 
@@ -31,7 +33,7 @@ test.each([
   "license": "MIT",
   "type": "module",
   "scripts": {
-    "jive:cicd:get-config": "jive-app-github-pages cicd get-config",
+    "jive:cicd:build:plan": "jive-app-github-pages cicd build-plan",
     "jive:cicd:build": "jive-app-github-pages cicd build",
     "jive:cicd:audit": "jive-app-github-pages cicd audit",
     "jive:cicd:deploy:plan": "jive-app-github-pages cicd deploy-plan",
@@ -42,24 +44,9 @@ test.each([
   },
   "devDependencies": {
     "@types/bun": "^1.3.14",
-    "jive-abstract-app-github-pages": "^0.1.0"
+    "jive-abstract-app-github-pages": "^0.10.0"
   },
   "jive": {
-    "cicd": {
-      "deploy": {
-        "verb": "Deploy to",
-        "branches": {
-          "main": [
-            "Production"
-          ]
-        },
-        "previews": false,
-        "sequentially": true
-      },
-      "runsOnPullRequests": true,
-      "runsOn": "ubuntu-latest",
-      "requiredSecrets": []
-    },
     "app-github-pages": {
       "buildScript": "build",
       "outputDir": "dist",
@@ -95,7 +82,9 @@ test("the scaffolded pipeline is the standard caller, granting only the ID token
   expect(pipeline.split("\n").filter((line) => line.endsWith(": write"))).toEqual(["  id-token: write"]);
 });
 
-test("a scaffolded package needs no secret: the organization's server publishes the site", () => {
-  expect(scaffolded("package.json", Option.none())).toContain('"requiredSecrets": []');
+test("a scaffolded package uses build:plan, omits jive.cicd, and needs no secret", () => {
+  const pkg = scaffolded("package.json", Option.none());
+  expect(pkg).not.toContain('"cicd"');
+  expect(pkg).not.toContain("jive:cicd:get-config");
   expect(scaffolded("README.md", Option.none())).not.toContain("GH_PAGES_DEPLOY_TOKEN");
 });

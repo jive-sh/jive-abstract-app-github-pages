@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { Array as Arr, Option, Record, Schema } from "effect";
-import { currentEnvironment } from "jive-abstract-library";
+import { BuildPlan, DeployPlan, UnifiedDeployPlan, currentEnvironment } from "jive-abstract-library";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
@@ -50,13 +50,22 @@ afterAll(() => {
 });
 
 describe("hooks", () => {
-  test("get-config prints the validated jive block, and only that, on stdout", async () => {
-    const { exitCode, stdout } = await hook("jive:cicd:get-config");
+  test("build-plan prints a valid BuildPlan, and only that, on stdout", async () => {
+    const { exitCode, stdout } = await hook("jive:cicd:build:plan");
     expect(exitCode).toBe(0);
-    const config = Schema.decodeUnknownSync(Schema.fromJsonString(JivePackageConfig))(stdout);
-    expect(config["app-github-pages"]).toEqual({ buildScript: "build", outputDir: "dist", domain: Option.none() });
-    expect(Option.fromUndefinedOr(config.cicd.requiredSecrets)).toEqual(Option.some([]));
-    expect(stdout).toContain('"domain":null');
+    const plan = Schema.decodeUnknownSync(Schema.fromJsonString(BuildPlan), { onExcessProperty: "error" })(stdout);
+    expect(plan).toEqual({
+      tasks: [{ id: "base", runsOn: "ubuntu-latest", requiredSecrets: [] }],
+      ordering: "parallel",
+      assemble: { runsOn: "ubuntu-latest", requiredSecrets: [] },
+    });
+  });
+
+  test("get-config fails cleanly on a migrated package without jive.cicd", async () => {
+    const { exitCode, stdout, stderr } = await run(["bun", cli, "cicd", "get-config"], { cwd: fixture, env: {} });
+    expect(exitCode).toBe(1);
+    expect(stdout).toBe("");
+    expect(stderr).toContain("jive.cicd is missing from package.json");
   });
 
   test("build runs the build script and adds .nojekyll, without a CNAME when domain is null", async () => {
@@ -68,13 +77,51 @@ describe("hooks", () => {
     expect(existsSync(join(dist, "CNAME"))).toBe(false);
   });
 
-  test("deploy-plan plans a deploy to the github.io URL, and only that JSON on stdout", async () => {
-    const { exitCode, stdout } = await hook("jive:cicd:deploy:plan", { JIVE_DEPLOY_ENVIRONMENT: "Production", JIVE_PIPELINE_CONTEXT: JSON.stringify(context) });
+  test.each([
+    { name: "COMMIT on main", event: { type: "COMMIT" } },
+    { name: "DIRECT_WORKFLOW_RUN on main", event: { type: "DIRECT_WORKFLOW_RUN" } },
+  ])("unified deploy-plan plans a Production deploy on $name when JIVE_DEPLOY_ENVIRONMENT is unset", async ({ event }) => {
+    const { exitCode, stdout } = await run(["env", "-u", "JIVE_DEPLOY_ENVIRONMENT", "bun", "run", "jive:cicd:deploy:plan"], {
+      cwd: fixture,
+      env: { JIVE_PIPELINE_CONTEXT: JSON.stringify({ ...context, event }) },
+    });
     expect(exitCode).toBe(0);
-    expect(stdout).toBe('{"deploy":true,"url":"https://jive-sh.github.io/github-pages-fixture/"}\n');
+    const plan = Schema.decodeUnknownSync(Schema.fromJsonString(UnifiedDeployPlan), { onExcessProperty: "error" })(stdout);
+    expect(plan).toEqual({
+      tasks: [
+        {
+          name: "Deploy to Production",
+          environment: "Production",
+          url: "https://jive-sh.github.io/github-pages-fixture/",
+          runsOn: "ubuntu-latest",
+          requiredSecrets: [],
+        },
+      ],
+      ordering: "sequential",
+    });
   });
 
-  test("deploy-plan refuses an environment the package does not deploy", async () => {
+  test.each([
+    { name: "PULL_REQUEST", override: { sourceBranch: "feat/pages", event: { type: "PULL_REQUEST", id: "12", destinationBranch: "main" } } },
+    { name: "COMMIT on non-main branch", override: { sourceBranch: "verify/build-plan-aot", event: { type: "COMMIT" } } },
+  ])("unified deploy-plan returns empty tasks on $name", async ({ override }) => {
+    const { exitCode, stdout } = await run(["env", "-u", "JIVE_DEPLOY_ENVIRONMENT", "bun", "run", "jive:cicd:deploy:plan"], {
+      cwd: fixture,
+      env: { JIVE_PIPELINE_CONTEXT: JSON.stringify({ ...context, ...override }) },
+    });
+    expect(exitCode).toBe(0);
+    const plan = Schema.decodeUnknownSync(Schema.fromJsonString(UnifiedDeployPlan), { onExcessProperty: "error" })(stdout);
+    expect(plan).toEqual({ tasks: [], ordering: "sequential" });
+  });
+
+  test("legacy deploy-plan plans a deploy to the github.io URL when JIVE_DEPLOY_ENVIRONMENT is set", async () => {
+    const { exitCode, stdout } = await hook("jive:cicd:deploy:plan", { JIVE_DEPLOY_ENVIRONMENT: "Production", JIVE_PIPELINE_CONTEXT: JSON.stringify(context) });
+    expect(exitCode).toBe(0);
+    const plan = Schema.decodeUnknownSync(Schema.fromJsonString(DeployPlan), { onExcessProperty: "error" })(stdout);
+    expect(plan).toEqual({ deploy: true, url: "https://jive-sh.github.io/github-pages-fixture/" });
+  });
+
+  test("legacy deploy-plan refuses an environment the package does not deploy", async () => {
     const { exitCode, stdout, stderr } = await hook("jive:cicd:deploy:plan", {
       JIVE_DEPLOY_ENVIRONMENT: "Staging",
       JIVE_PIPELINE_CONTEXT: JSON.stringify(context),
@@ -82,6 +129,56 @@ describe("hooks", () => {
     expect(exitCode).toBe(1);
     expect(stdout).toBe("");
     expect(stderr).toContain('"Staging" is not the environment this package deploys its site to');
+  });
+
+  test("legacy jive.cicd package still supports get-config and per-environment deploy-plan", async () => {
+    const legacyDir = join(scratch, "legacy-site");
+    mkdirSync(legacyDir, { recursive: true });
+    writeFileSync(
+      join(legacyDir, "package.json"),
+      JSON.stringify(
+        {
+          $schema: "./package.schema.json",
+          name: "legacy-github-pages-fixture",
+          version: "0.1.0",
+          license: "MIT",
+          type: "module",
+          scripts: {
+            "jive:cicd:get-config": `bun ${cli} cicd get-config`,
+            "jive:cicd:build": `bun ${cli} cicd build`,
+            "jive:cicd:audit": `bun ${cli} cicd audit`,
+            "jive:cicd:deploy:plan": `bun ${cli} cicd deploy-plan`,
+            "jive:cicd:upload-artifacts": `bun ${cli} cicd upload-artifacts`,
+            "jive:cicd:deploy": `bun ${cli} cicd deploy`,
+            build: "bun build ./src/index.html --outdir dist",
+          },
+          jive: {
+            cicd: {
+              deploy: { verb: "Deploy to", branches: { main: ["Production"] }, previews: false, sequentially: true },
+              runsOnPullRequests: true,
+              runsOn: "ubuntu-latest",
+              requiredSecrets: [],
+            },
+            "app-github-pages": { buildScript: "build", outputDir: "dist", domain: JSON.parse("null") },
+          },
+        },
+        JSON.parse("null"),
+        2,
+      ),
+    );
+    const configResult = await run(["bun", cli, "cicd", "get-config"], { cwd: legacyDir, env: {} });
+    expect(configResult.exitCode).toBe(0);
+    const config = Schema.decodeUnknownSync(Schema.fromJsonString(JivePackageConfig))(configResult.stdout);
+    expect(config["app-github-pages"]).toEqual({ buildScript: "build", outputDir: "dist", domain: Option.none() });
+    expect(Option.fromUndefinedOr(config.cicd.requiredSecrets)).toEqual(Option.some([]));
+    expect(configResult.stdout).toContain('"domain":null');
+
+    const legacyPlan = await run(["bun", cli, "cicd", "deploy-plan"], {
+      cwd: legacyDir,
+      env: { JIVE_DEPLOY_ENVIRONMENT: "Production", JIVE_PIPELINE_CONTEXT: JSON.stringify(context) },
+    });
+    expect(legacyPlan.exitCode).toBe(0);
+    expect(legacyPlan.stdout).toBe('{"deploy":true,"url":"https://jive-sh.github.io/github-pages-fixture/"}\n');
   });
 
   test("upload-artifacts does nothing and succeeds", async () => {
