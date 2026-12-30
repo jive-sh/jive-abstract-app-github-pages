@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import { JivePackageConfig, PackageJsonSchema } from "../src";
 import { gitBlobSha } from "../src/internal/common/git-blob";
+import { PACKAGE_SCHEMA_FILE, renderPackageJsonSchema } from "../src/internal/common/package-schema";
 import { emptySite, fakeJiveOnPath, type FakeJiveOnPath } from "./fake-jive-on-path";
 
 /**
@@ -68,13 +69,15 @@ describe("hooks", () => {
     expect(stderr).toContain("jive.cicd is missing from package.json");
   });
 
-  test("build runs the build script and adds .nojekyll, without a CNAME when domain is null", async () => {
+  test("build runs the build script, writes package.schema.json, and adds .nojekyll, without a CNAME when domain is null", async () => {
     rmSync(dist, { recursive: true, force: true });
+    rmSync(join(fixture, PACKAGE_SCHEMA_FILE), { force: true });
     const { exitCode, stderr } = await hook("jive:cicd:build");
     expect({ exitCode, stderr: exitCode === 0 ? "" : stderr }).toEqual({ exitCode: 0, stderr: "" });
     expect(existsSync(join(dist, "index.html"))).toBe(true);
     expect(readFileSync(join(dist, ".nojekyll"), "utf8")).toBe("");
     expect(existsSync(join(dist, "CNAME"))).toBe(false);
+    expect(readFileSync(join(fixture, PACKAGE_SCHEMA_FILE), "utf8")).toBe(renderPackageJsonSchema(PackageJsonSchema));
   });
 
   test.each([
@@ -289,7 +292,17 @@ describe("create", () => {
       env: {},
     });
     expect({ exitCode, stderr: exitCode === 0 ? "" : stderr }).toEqual({ exitCode: 0, stderr: "" });
-    expect(readdirSync(created).sort()).toEqual([".github", ".gitignore", "README.md", "package.json", "renovate.json", "src", "tsconfig.json"]);
+    expect(readdirSync(created).sort()).toEqual([
+      ".github",
+      ".gitignore",
+      "README.md",
+      "package.json",
+      "package.schema.json",
+      "renovate.json",
+      "src",
+      "tsconfig.json",
+    ]);
+    expect(readFileSync(join(created, PACKAGE_SCHEMA_FILE), "utf8")).toBe(renderPackageJsonSchema(PackageJsonSchema));
 
     // Its hooks name the installed CLI; run this checkout's instead, as an install of this version would.
     const packageJson = Schema.decodeUnknownSync(Schema.fromJsonString(PackageJsonSchema))(readFileSync(join(created, "package.json"), "utf8"));
@@ -351,6 +364,97 @@ describe("audit, in the package create wrote", () => {
     expect(stdout + stderr).toContain("src/banner.ts:2:23");
   });
 
+  test("fails when package.schema.json is missing, stale, or package.json has missing/wrong $schema", async () => {
+    const schemaPath = join(created, PACKAGE_SCHEMA_FILE);
+    const originalSchema = readFileSync(schemaPath, "utf8");
+    const packageJsonPath = join(created, "package.json");
+    const originalPackageJson = readFileSync(packageJsonPath, "utf8");
+
+    try {
+      rmSync(schemaPath);
+      const missing = await audit();
+      expect(missing.exitCode).toBe(1);
+      expect(missing.stderr).toContain("package.schema.json is missing; run `bun run jive:cicd:build` or `jive-app-github-pages dev`");
+
+      writeFileSync(schemaPath, "{}\n");
+      const stale = await audit();
+      expect(stale.exitCode).toBe(1);
+      expect(stale.stderr).toContain("package.schema.json is out of date; run `bun run jive:cicd:build` or `jive-app-github-pages dev`");
+
+      writeFileSync(schemaPath, originalSchema);
+      const parsed: Record<string, unknown> = JSON.parse(originalPackageJson);
+      writeFileSync(packageJsonPath, `${JSON.stringify({ ...parsed, $schema: "./wrong.schema.json" }, JSON.parse("null"), 2)}\n`);
+      const wrongRef = await audit();
+      expect(wrongRef.exitCode).toBe(1);
+      expect(wrongRef.stderr).toContain('package.json must set "$schema": "./package.schema.json"');
+
+      const withoutSchema = Record.remove(parsed, "$schema");
+      writeFileSync(packageJsonPath, `${JSON.stringify(withoutSchema, JSON.parse("null"), 2)}\n`);
+      const missingRef = await audit();
+      expect(missingRef.exitCode).toBe(1);
+      expect(missingRef.stderr).toContain('"$schema"');
+
+      // Preview deployment config must fail both build and audit (whether under jive.cicd.deploy.previews or jive.app-github-pages.previews).
+      const RawPackageWithJive = Schema.Struct({
+        jive: Schema.Struct({
+          "app-github-pages": Schema.Record(Schema.String, Schema.Unknown),
+        }),
+      });
+      const rawDecoded = Schema.decodeUnknownSync(Schema.fromJsonString(RawPackageWithJive))(originalPackageJson);
+      const rawJive = rawDecoded.jive;
+      const rawSite = rawDecoded.jive["app-github-pages"];
+      writeFileSync(
+        packageJsonPath,
+        `${JSON.stringify(
+          {
+            ...parsed,
+            jive: {
+              ...rawJive,
+              "app-github-pages": { ...rawSite, previews: true },
+            },
+          },
+          JSON.parse("null"),
+          2,
+        )}\n`,
+      );
+      const buildSitePreview = await run(["bun", cli, "cicd", "build"], { cwd: created, env: {} });
+      expect(buildSitePreview.exitCode).toBe(1);
+      expect(buildSitePreview.stderr).toContain("previews");
+      const auditSitePreview = await audit();
+      expect(auditSitePreview.exitCode).toBe(1);
+      expect(auditSitePreview.stderr).toContain("previews");
+
+      writeFileSync(
+        packageJsonPath,
+        `${JSON.stringify(
+          {
+            ...parsed,
+            jive: {
+              cicd: {
+                deploy: { verb: "Deploy to", branches: { main: ["Production"] }, previews: true, sequentially: true },
+                runsOnPullRequests: true,
+                runsOn: "ubuntu-latest",
+                requiredSecrets: [],
+              },
+              "app-github-pages": rawSite,
+            },
+          },
+          JSON.parse("null"),
+          2,
+        )}\n`,
+      );
+      const buildCicdPreview = await run(["bun", cli, "cicd", "build"], { cwd: created, env: {} });
+      expect(buildCicdPreview.exitCode).toBe(1);
+      expect(buildCicdPreview.stderr).toContain("previews");
+      const auditCicdPreview = await audit();
+      expect(auditCicdPreview.exitCode).toBe(1);
+      expect(auditCicdPreview.stderr).toContain("previews");
+    } finally {
+      writeFileSync(packageJsonPath, originalPackageJson);
+      writeFileSync(schemaPath, originalSchema);
+    }
+  });
+
   test("fails on a built site that lost .nojekyll and names another domain", async () => {
     rmSync(join(created, "dist", ".nojekyll"));
     writeFileSync(join(created, "dist", "CNAME"), "stale.example.com\n");
@@ -377,4 +481,5 @@ test("dev writes package.schema.json, and again when package.json changes", asyn
     dev.kill();
   }
   expect(await new Response(dev.stderr).text()).toContain(`Watching ${created} (package.json)`);
+  expect(readFileSync(schema, "utf8")).toBe(renderPackageJsonSchema(PackageJsonSchema));
 });

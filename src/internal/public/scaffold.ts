@@ -1,7 +1,8 @@
 import { Formatter, Option, Schema } from "effect";
 import { REQUIRED_SCRIPTS } from "jive-abstract-library";
 import { ABSTRACT_PACKAGE_NAME, CLI_CMD_NAME } from "../common/constants";
-import { ABSTRACT_KEY, AppGithubPagesSchema } from "./manifest";
+import { PACKAGE_SCHEMA_FILE, renderPackageJsonSchema } from "../common/package-schema";
+import { ABSTRACT_KEY, AppGithubPagesSchema, PackageJsonSchema } from "./manifest";
 
 /** What a new package is scaffolded from. */
 export interface ScaffoldInput {
@@ -151,6 +152,7 @@ export function scaffoldFiles(input: ScaffoldInput): ScaffoldFiles {
       },
     }),
     ".gitignore": GITIGNORE,
+    [PACKAGE_SCHEMA_FILE]: renderPackageJsonSchema(PackageJsonSchema),
     "renovate.json": RENOVATE_JSON,
     ".github/workflows/pipeline.yml": PIPELINE_YML,
     "tsconfig.json": TSCONFIG,

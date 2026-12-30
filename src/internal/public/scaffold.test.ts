@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { Option, Record, Schema, pipe } from "effect";
 import { jive } from "../../../package.json";
+import { PACKAGE_SCHEMA_FILE, renderPackageJsonSchema } from "../common/package-schema";
 import { PackageJsonSchema, crossFieldErrors } from "./manifest";
 import { scaffoldFiles } from "./scaffold";
 
@@ -82,9 +83,10 @@ test("the scaffolded pipeline is the standard caller, granting only the ID token
   expect(pipeline.split("\n").filter((line) => line.endsWith(": write"))).toEqual(["  id-token: write"]);
 });
 
-test("a scaffolded package uses build:plan, omits jive.cicd, and needs no secret", () => {
+test("a scaffolded package uses build:plan, omits jive.cicd, writes package.schema.json, and needs no secret", () => {
   const pkg = scaffolded("package.json", Option.none());
   expect(pkg).not.toContain('"cicd"');
   expect(pkg).not.toContain("jive:cicd:get-config");
+  expect(scaffolded(PACKAGE_SCHEMA_FILE, Option.none())).toBe(renderPackageJsonSchema(PackageJsonSchema));
   expect(scaffolded("README.md", Option.none())).not.toContain("GH_PAGES_DEPLOY_TOKEN");
 });

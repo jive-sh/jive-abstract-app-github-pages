@@ -50,6 +50,16 @@ const Domain = Schema.NullOr(Hostname)
   })
   .pipe(Schema.decodeTo(Schema.Option(Schema.toType(Hostname)), SchemaTransformation.optionFromNullOr()));
 
+/** Rejects `preview` and `previews` keys in generated JSON Schema so editors flag them immediately. */
+const forbidPreviewKeys = Schema.makeFilter(() => true, {
+  toJsonSchema: () => ({
+    properties: {
+      preview: false,
+      previews: false,
+    },
+  }),
+});
+
 /** The `app-github-pages` block. Every field is required, so the schema lists everything a package can configure. */
 export const AppGithubPagesSchema = Schema.Struct({
   buildScript: Schema.NonEmptyString.annotate({
@@ -59,19 +69,48 @@ export const AppGithubPagesSchema = Schema.Struct({
     description: 'The folder, relative to the package, that buildScript writes the site into, e.g. "dist". Its contents are what GitHub Pages serves.',
   }).check(Schema.makeFilter((path) => Option.getOrElse(outputDirProblem(path), () => true))),
   domain: Domain,
-});
+}).check(forbidPreviewKeys);
 export type AppGithubPagesConfig = Schema.Schema.Type<typeof AppGithubPagesSchema>;
+
+/**
+ * Transitional `jive.cicd` schema for GitHub Pages packages: identical to `CicdSchema` except `deploy.previews` is
+ * constrained to `false` directly in the schema so `package.schema.json` rejects `"previews": true` in editors and
+ * every hook rejects it at decode time.
+ */
+export const GithubPagesCicdSchema = Schema.Struct({
+  ...CicdSchema.fields,
+  deploy: Schema.Struct({
+    ...CicdSchema.fields.deploy.fields,
+    previews: Schema.Literal(false).annotate({
+      description: "Must be false: a repository has one GitHub Pages site and no request router, so pull-request preview deployments are not supported.",
+    }),
+  }),
+});
 
 /** The `jive` block, as `jive:cicd:get-config` prints it. */
 export const JivePackageConfig = Schema.Struct({
-  cicd: CicdSchema,
+  cicd: GithubPagesCicdSchema,
   "app-github-pages": AppGithubPagesSchema,
 });
 export type JivePackageConfig = Schema.Schema.Type<typeof JivePackageConfig>;
 
-export const PackageJsonSchema = makeJivePackageJsonSchema({
+const BasePackageJsonSchema = makeJivePackageJsonSchema({
   "app-github-pages": AppGithubPagesSchema,
 });
+
+export const PackageJsonSchema = Schema.Struct({
+  ...BasePackageJsonSchema.fields,
+  jive: Schema.Struct({
+    cicd: Schema.OptionFromOptionalKey(GithubPagesCicdSchema),
+    "app-github-pages": AppGithubPagesSchema,
+  }).check(forbidPreviewKeys),
+}).check(
+  Schema.makeFilter((manifest) =>
+    Option.isSome(Option.fromUndefinedOr(manifest.scripts["jive:cicd:build:plan"])) || Option.isSome(manifest.jive.cicd)
+      ? true
+      : 'jive.cicd is required when scripts does not define "jive:cicd:build:plan"',
+  ),
+);
 export type PackageJson = Schema.Schema.Type<typeof PackageJsonSchema>;
 
 /** The environment a package deploys its site to, and the branch that deploys it. */
@@ -113,7 +152,9 @@ export function resolvedSiteDeployTarget(maybeCicd: Option.Option<CicdConfig>): 
  * Rules that span `cicd`, `scripts` and `app-github-pages`, which no field-level check can see. Returned as one
  * message per broken rule, so a manifest that breaks several is fixed in one pass.
  */
-export function crossFieldErrors(packageJson: Pick<PackageJson, "scripts" | "jive">): ReadonlyArray<string> {
+export function crossFieldErrors(
+  packageJson: Pick<PackageJson, "scripts"> & { readonly jive: { readonly cicd: Option.Option<CicdConfig>; readonly [ABSTRACT_KEY]: AppGithubPagesConfig } },
+): ReadonlyArray<string> {
   const { cicd: maybeCicd } = packageJson.jive;
   const { buildScript } = packageJson.jive[ABSTRACT_KEY];
   const errors: Array<string> = [];

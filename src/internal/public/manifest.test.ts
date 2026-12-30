@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { Option, Schema, Struct } from "effect";
+import { renderPackageJsonSchema } from "../common/package-schema";
 import { AppGithubPagesSchema, PackageJsonSchema, crossFieldErrors, resolvedSiteDeployTarget, siteDeployTarget } from "./manifest";
 
 function legacyManifestWith(overrides: { readonly cicd: object; readonly site: object }) {
@@ -96,11 +97,45 @@ describe("schema", () => {
     expect(() => decode(withSite({ outputDir }))).toThrow(reason);
   });
 
-  test("the JSON Schema describes domain as a hostname or null", () => {
-    const document = Schema.toJsonSchemaDocument(PackageJsonSchema);
-    const text = JSON.stringify(document);
-    expect(text).toContain("The site's custom domain");
-    expect(text).toContain('"type":"null"');
+  test("the JSON Schema describes domain as a hostname or null and forbids preview deployments", () => {
+    const rendered = renderPackageJsonSchema(PackageJsonSchema);
+    expect(rendered).toContain("The site's custom domain");
+    expect(rendered).toContain('"type": "null"');
+    const SchemaInspector = Schema.Struct({
+      properties: Schema.Struct({
+        jive: Schema.Struct({
+          allOf: Schema.Array(Schema.Struct({ properties: Schema.Record(Schema.String, Schema.Unknown) })),
+          properties: Schema.Struct({
+            "app-github-pages": Schema.Struct({
+              allOf: Schema.Array(Schema.Struct({ properties: Schema.Record(Schema.String, Schema.Unknown) })),
+            }),
+            cicd: Schema.Struct({
+              properties: Schema.Struct({
+                deploy: Schema.Struct({
+                  properties: Schema.Struct({
+                    previews: Schema.Struct({
+                      enum: Schema.OptionFromOptionalKey(Schema.Array(Schema.Unknown)),
+                      const: Schema.OptionFromOptionalKey(Schema.Unknown),
+                    }),
+                  }),
+                }),
+              }),
+            }),
+          }),
+        }),
+      }),
+    });
+    const parsed = Schema.decodeUnknownSync(Schema.fromJsonString(SchemaInspector))(rendered);
+    expect(parsed.properties.jive.allOf).toEqual([{ properties: { preview: false, previews: false } }]);
+    expect(parsed.properties.jive.properties["app-github-pages"].allOf).toEqual([{ properties: { preview: false, previews: false } }]);
+    const previewsSchema = parsed.properties.jive.properties.cicd.properties.deploy.properties.previews;
+    const isLiteralFalse =
+      Option.contains(previewsSchema.const, false) || Option.exists(previewsSchema.enum, (values) => values.length === 1 && values[0] === false);
+    expect(isLiteralFalse).toBe(true);
+  });
+
+  test("rejects cicd.deploy.previews: true at schema decode time", () => {
+    expect(() => decode(withCicd(deploy({ main: ["Production"] }, true)))).toThrow();
   });
 });
 
@@ -120,7 +155,6 @@ describe("crossFieldErrors", () => {
   });
 
   test.each([
-    { case: "previews on", cicd: deploy({ main: ["Production"] }, true), error: "cicd.deploy.previews must be false" },
     { case: "two environments", cicd: deploy({ main: ["Staging", "Production"] }), error: 'it deploys "Staging" from "main", "Production" from "main"' },
     { case: "two branches", cicd: deploy({ main: ["Production"], release: ["Production"] }), error: "at most one environment from one branch" },
     {
@@ -130,6 +164,19 @@ describe("crossFieldErrors", () => {
     },
   ])("refuses $case", ({ cicd, error }) => {
     expect(crossFieldErrors(decode(withCicd(cicd)))).toEqual([expect.stringContaining(error)]);
+  });
+
+  test("refuses previews on if passed directly to crossFieldErrors", () => {
+    const { scripts, jive } = decode(manifest);
+    expect(
+      crossFieldErrors({
+        scripts,
+        jive: {
+          ...jive,
+          cicd: Option.map(jive.cicd, (cicd) => ({ ...cicd, deploy: { ...cicd.deploy, previews: true } })),
+        },
+      }),
+    ).toEqual([expect.stringContaining("cicd.deploy.previews must be false")]);
   });
 
   test("refuses a buildScript that is missing or is a hook in both plan and legacy manifests", () => {

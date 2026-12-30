@@ -62,9 +62,9 @@ the same thing is `jive-app-github-pages create <directory>`.
 | `outputDir`   | The folder, relative to the package, holding the built site. Never the package itself, never outside it.                 |
 | `domain`      | A bare lowercase hostname (`docs.acme.com`, never `https://…`), or `null` for `https://<owner>.github.io/<repository>/`. |
 
-Every field is required, so the schema shows everything you can configure. `jive-app-github-pages dev` keeps
-`package.schema.json` current, so your editor checks the block as you type it. The hooks also enforce rules that
-span fields:
+Every field is required, so the schema shows everything you can configure. Both `bun run jive:cicd:build` and
+`jive-app-github-pages dev` keep `package.schema.json` current, so your editor checks the block as you type it. The
+hooks also enforce rules that span fields:
 
 - `buildScript` names a script in `package.json`, and not a `jive:cicd:*` hook, which would loop.
 - Packages still using the transitional legacy `jive.cicd` block (and `jive:cicd:get-config`) must also keep
@@ -103,8 +103,8 @@ Versions before 0.4.0 checked only the built site.
 | Hook               | Behavior                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `build:plan`       | Validates `package.json` and prints the plan-mode `BuildPlan` JSON (`tasks: [{ id: "base", runsOn: "ubuntu-latest", requiredSecrets: [] }]`, `ordering: "parallel"`, `assemble: { runsOn: "ubuntu-latest", requiredSecrets: [] }`). Legacy `get-config` remains available during transition for packages still declaring `jive.cicd`. |
-| `build`            | Runs `bun run <buildScript>` and checks it wrote `<outputDir>/index.html`. Then writes `CNAME` naming `domain`, or removes one when `domain` is null (with a warning naming what it replaced or removed), and writes an empty `.nojekyll`, which tells GitHub Pages the branch needs no Jekyll build. Jekyll would otherwise leave out every file and folder starting with `_`, such as Astro's `_astro/` ([Jekyll](https://docs.github.com/en/pages/setting-up-a-github-pages-site-with-jekyll/about-github-pages-and-jekyll)).                                                                                                                                       |
-| `audit`            | Type-checks, tests, lints and format-checks the package's own code (see [What the audit needs](#what-the-audit-needs)). Then checks the site has `index.html`, `.nojekyll`, and a `CNAME` exactly when `domain` is set, naming it.                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `build`            | Validates `package.json` against the abstract's schema and cross-field rules, runs `bun run <buildScript>` and checks it wrote `<outputDir>/index.html`, writes `CNAME` naming `domain` or removes one when `domain` is null (with a warning naming what it replaced or removed), writes an empty `.nojekyll` (which tells GitHub Pages the branch needs no Jekyll build, since Jekyll would otherwise leave out every file and folder starting with `_`, such as Astro's `_astro/`, per [Jekyll](https://docs.github.com/en/pages/setting-up-a-github-pages-site-with-jekyll/about-github-pages-and-jekyll)), and writes `package.schema.json`.                                                                                                                                       |
+| `audit`            | Validates `package.json` (schema and cross-field rules), verifies `"$schema": "./package.schema.json"` and that `package.schema.json` exists and matches the current generated schema, type-checks, tests, lints and format-checks the package's own code (see [What the audit needs](#what-the-audit-needs)), and then checks the site has `index.html`, `.nojekyll`, and a `CNAME` exactly when `domain` is set, naming it.                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | `deploy:plan`      | In unified plan mode (`JIVE_DEPLOY_ENVIRONMENT` unset), inspects `JIVE_PIPELINE_CONTEXT` and prints a `UnifiedDeployPlan`: on `main` `COMMIT` or `DIRECT_WORKFLOW_RUN` events, plans a `Production` deploy with `requiredSecrets: []` to where the site is served (`https://<domain>/` once the domain answers over https with a valid certificate, `http://<domain>/` before, or `https://<owner>.github.io/<repository>/` without a domain); on pull requests or other branches, prints `{"tasks":[],"ordering":"sequential"}`. When `JIVE_DEPLOY_ENVIRONMENT` is set (legacy fallback), prints `{"deploy":true,"url":…}` for the configured environment. |
 | `upload-artifacts` | Nothing; the pipeline's artifact already carries `outputDir`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `deploy`           | Checks the site again and verifies `outputDir` holds only regular files and folders (no symlinks or `.git` metadata), within the static-site-host provider's limits. Then publishes it through the repository's Jive organization (see [Who publishes the site](#who-publishes-the-site)): reads what the site serves, stages only the files it doesn't, publishes the whole site in one commit on the head it read, and asks every 5 seconds whether GitHub Pages serves it, failing when its build fails or after 10 minutes. |
@@ -143,6 +143,93 @@ to its GitHub ID, is what lets it publish. A pull request's job, or a build's, i
 refuses all three writes whatever it was granted. When a step is refused, `jive` exits non-zero and the deploy fails,
 quoting what it printed.
 
+## Preview deployments
+
+A preview deployment for a pull request must uphold four principles:
+
+- **Production isolation.** Never touch production's branch (`gh-pages`), builds or deployment target on a pull
+  request. A pull request must not be able to break production, overwrite production files or trigger production
+  rebuilds.
+- **Origin isolation (Same-Origin Policy).** Never execute untrusted pull-request JavaScript on the production browser
+  origin, where the browser's Same-Origin Policy gives it access to production cookies, browser storage, caches and
+  Service Worker registrations.
+- **Root-relative paths (`/`) without link or `base` hacks.** Serve the preview at the origin's root (`/`) so links
+  and asset URLs such as `/docs/intro` or `/assets/app.js` resolve identically to production without rewriting links or
+  injecting a per-PR `base` path into the site generator.
+- **No per-PR infrastructure churn.** Avoid creating and deleting GitHub repositories, provisioning DNS records and
+  waiting on GitHub Pages TLS certificate issuance for every pull request.
+
+GitHub Pages does not support native preview deployments because of two platform constraints:
+
+- **One deployment target per repository.** A repository has one GitHub Pages site fed by one publishing source (one
+  `gh-pages` branch or one GitHub Actions artifact source) and bound to at most one custom domain (`CNAME`). Native
+  per-PR preview deployments remain an open feature request in GitHub Community Discussions
+  ([`[GitHub Pages] Deploy preview option for PRs`](https://github.com/orgs/community/discussions/7730)).
+- **No programmable edge or request router.** GitHub Pages serves static files directly from the published tree. It
+  has no `_headers` or `_redirects` rules, no edge middleware, and no routing by HTTP header, cookie or query
+  parameter. Support for custom HTTP headers
+  ([`HTTP Headers (e.g. Content-Security-Policy) on Pages`](https://github.com/orgs/community/discussions/54257)) and
+  server-side routing
+  ([`GitHub Pages does not support routing for single page apps`](https://github.com/orgs/community/discussions/64096))
+  likewise remain open requests in GitHub Community Discussions.
+
+### Why common workarounds fall short
+
+| Approach                                       | Production isolation | Origin isolation           | Root (`/`) paths       | No repo/DNS/TLS churn | Trade-off                                                                                                       |
+| ---------------------------------------------- | -------------------- | -------------------------- | ---------------------- | --------------------- | --------------------------------------------------------------------------------------------------------------- |
+| Subfolder on production `gh-pages` branch      | No                   | No                         | No                     | Yes                   | Mutates `gh-pages`, rebuilds production on every PR push, runs PR JS on production origin, breaks `/` paths     |
+| Client-side or Service Worker routing on Pages | No                   | No                         | No (misses first load) | Yes                   | Pages ignores headers and cookies; worker runs on production origin, misses first load, can wedge browsers      |
+| One shared separate preview repository         | Yes                  | Yes (from prod; PRs share) | No                     | Yes                   | Isolates production, but concurrent PRs share `/pr-<N>/` subpaths and break `/` paths without dynamic `base`    |
+| Ephemeral repo and custom subdomain per PR     | Yes                  | Yes                        | Yes                    | No                    | Creates and deletes a GitHub repo, manages DNS records and waits on GitHub Pages TLS issuance for every PR      |
+| Programmable edge proxy in front of Pages      | Depends on storage   | Only on per-PR subdomains  | Yes                    | Depends on routing    | Routing runs in the proxy rather than GitHub Pages; same-origin session routing keeps Same-Origin Policy risks  |
+| Static-site host with native previews          | Yes                  | Yes                        | Yes                    | Yes                   | Meets all four principles natively; hosts the site outside GitHub Pages                                         |
+
+- **Subfolder on the repository's `gh-pages` branch** (for example, `rossjrw/pr-preview-action` publishing each PR to
+  `/pr-preview/pr-<N>/`): violates production isolation, origin isolation and root-relative paths. Every pull-request
+  push commits to the production `gh-pages` branch and triggers a production GitHub Pages rebuild. Because the preview
+  loads from the production origin, untrusted pull-request JavaScript executes under production's Same-Origin Policy
+  with access to production storage, cookies and Service Worker scope. Serving under `/pr-preview/pr-<N>/` also breaks
+  root-relative links unless every link and asset respects a dynamic `base` path. (In this abstract, pull-request jobs
+  authenticate as `ci-job:<id>` and are denied writes to `gh-pages`.)
+- **Client-side or Service Worker header/cookie routing on GitHub Pages alone**: violates production isolation, origin
+  isolation and root-relative first loads. GitHub Pages ignores request headers and cookies when serving files, so
+  routing cannot happen on the host. Emulating header or cookie routing in a Service Worker still runs on the
+  production origin, misses first-load navigation until the worker installs and activates, and can wedge production for
+  that browser if a broken pull-request worker caches bad responses or fails to unregister.
+- **One shared separate preview repository** (for example, `<repo>-previews/pr-<N>/`): satisfies production isolation
+  (separate repository, branch, origin and Pages builds), but still violates root-relative paths. Because the preview
+  repository still has one GitHub Pages site, concurrent pull requests must share subpaths under `/pr-<N>/`, breaking
+  root-relative links unless the build rewrites paths around a dynamic `base` (and concurrent pull requests still share
+  one preview origin with each other).
+- **Ephemeral repository and custom subdomain per PR**: satisfies production isolation, origin isolation and
+  root-relative `/` paths, but fails on per-PR infrastructure churn. Every pull request requires creating and deleting
+  a GitHub repository, creating and cleaning up DNS records, and waiting on GitHub Pages TLS certificate issuance for
+  each new hostname.
+- **Programmable edge proxy in front of GitHub Pages** (for example, a Cloudflare Worker doing Telepresence-style
+  session/header routing or per-PR subdomain routing): moves request routing into the proxy rather than GitHub Pages.
+  Per-PR subdomain routing preserves origin isolation and `/` paths while requiring separate preview storage and
+  wildcard DNS/TLS; same-origin session or header routing avoids per-PR hostnames and infrastructure churn, but keeps
+  pull-request code on the production origin and requires careful Same-Origin Policy scoping.
+- **Static-site hosts with native previews** (for example, Cloudflare Pages, Cloudflare Workers Static Assets, Vercel
+  and Netlify): satisfy all four principles natively with isolated per-PR deployments on dedicated per-PR origins
+  served at `/`.
+
+### Direction and current status
+
+Header/session-based routing (Telepresence-style) — routing a reviewer's session via a request header or cookie to an
+isolated preview build without touching production's branch or builds — is likely the right direction for preview
+deployments on GitHub Pages, either if GitHub Pages adds request/header routing or through a programmable edge router
+paired with isolated preview storage.
+
+Teams that need native preview deployments today should use a Cloudflare Pages abstract
+(`jive-abstract-app-cloudflare-pages`) rather than working around GitHub Pages' single-target model.
+
+`jive-abstract-app-github-pages` does not enable preview deployments today while a production-isolated mechanism is
+decided (tracked in
+[jive-sh/jive-abstract-app-github-pages#4](https://github.com/jive-sh/jive-abstract-app-github-pages/issues/4)). On
+pull requests and non-deploy branches, `deploy:plan` emits an empty plan (`{"tasks":[],"ordering":"sequential"}`), and
+packages still using the legacy `jive.cicd` block must keep `cicd.deploy.previews` false.
+
 ## Limitations and open questions
 
 - **Pages must already be set up on the repository and granted for `publish`.** A deploy job's grant is `publish` on
@@ -163,7 +250,10 @@ quoting what it printed.
 - **https is not enforced.** "Enforce HTTPS" is a Pages setting that needs `administer` as well.
 - **The DNS record is not created.** `domain` makes GitHub Pages serve the site there; the record pointing the
   domain at GitHub Pages is yours to create at your DNS provider.
-- **No previews.** A repository has one Pages site, so a pull request has nowhere of its own to deploy to.
+- **No previews.** A repository has one Pages site and no request router, so pull requests do not deploy previews
+  today; see [Preview deployments](#preview-deployments) and
+  [jive-sh/jive-abstract-app-github-pages#4](https://github.com/jive-sh/jive-abstract-app-github-pages/issues/4) for
+  the isolation requirements, why common GitHub Pages workarounds fall short, and the open tracking issue.
 - **One owner's site.** A repository named `<owner>.github.io` is the owner's own site and is served at its root;
   every other repository is served under `/<repository>/`, so a site without a domain must be built for that base
   path (Astro's `base`, Vite's `base`).
