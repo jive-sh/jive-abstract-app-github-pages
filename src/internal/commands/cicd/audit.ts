@@ -4,11 +4,11 @@ import { ABSTRACT_PACKAGE_NAME } from "../../common/constants";
 import { layerLive } from "../../common/layer";
 import { appGithubPagesModules } from "../../modules";
 import { validateAppGithubPagesManifest } from "../../modules/package/impl";
-import { ABSTRACT_KEY, PackageJsonSchema } from "../../public/manifest";
+import { ABSTRACT_KEY, PackageJsonSchema, SITE_OUTPUT_DIR } from "../../public/manifest";
 
 /**
- * Reusable `AuditPhase` that verifies the built GitHub Pages site output has `index.html`, `.nojekyll`, and a
- * `CNAME` matching `jive.app-github-pages.domain`.
+ * Reusable `AuditPhase` that verifies the built GitHub Pages site output has `dist/index.html`, `dist/.nojekyll`, and a
+ * `dist/CNAME` matching `jive.app-github-pages.domain`.
  */
 export const siteAuditPhase: AuditPhase<Layer.Success<typeof layerLive>> = {
   id: "github-pages-site",
@@ -19,7 +19,7 @@ export const siteAuditPhase: AuditPhase<Layer.Success<typeof layerLive>> = {
       const packageJson = yield* (yield* appGithubPagesModules.Package).load();
       const config = packageJson.jive[ABSTRACT_KEY];
       yield* (yield* appGithubPagesModules.Site).check(config);
-      yield* Effect.log(`${config.outputDir} is ready to publish`);
+      yield* Effect.log(`${SITE_OUTPUT_DIR} is ready to publish`);
     }),
 };
 

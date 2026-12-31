@@ -7,7 +7,7 @@ import { ABSTRACT_KEY, PackageJsonSchema } from "../../public/manifest";
 
 export const build = makeCicdCommand(
   "build",
-  "validate package.json, write package.schema.json, run the package's build script, and add the CNAME and .nojekyll files GitHub Pages reads",
+  "validate package.json, write package.schema.json, run `bun run build`, verify dist/index.html, and add the CNAME and .nojekyll files GitHub Pages reads",
   function* () {
     const rootDir = yield* (yield* OSPlatform).getCurrentDirectory();
     const manifestInput = { rootDir, schema: PackageJsonSchema, maybeJsonSchema: Option.none() };

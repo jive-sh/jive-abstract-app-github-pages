@@ -2,13 +2,19 @@ import { Array as Arr, Option, Schema, SchemaTransformation } from "effect";
 import { CicdSchema, makeJivePackageJsonSchema, type CicdConfig } from "jive-abstract-library";
 
 /**
- * The shape a package.json must have to be built and deployed by this abstract. The dev server turns
+ * The shape a package.json must have to be built and deployed by this abstract. The dev server and build hook turn
  * `PackageJsonSchema` into the JSON Schema written beside the package's own package.json, and every hook decodes
- * against it, then checks `crossFieldErrors`.
+ * against it, then checks strict `jive` keys and `crossFieldErrors`.
  */
 
 /** The abstract's own block under `jive`, named after its kind as every abstract's block is. */
 export const ABSTRACT_KEY = "app-github-pages";
+
+/** Standard package.json script that builds the site into `SITE_OUTPUT_DIR`. */
+export const SITE_BUILD_SCRIPT = "build";
+
+/** Standard folder, relative to the package root, holding the built site GitHub Pages serves. */
+export const SITE_OUTPUT_DIR = "dist";
 
 /**
  * The repository secret versions before 0.3.0 pushed the publishing branch with. The organization's static-site-host
@@ -16,9 +22,6 @@ export const ABSTRACT_KEY = "app-github-pages";
  * the deploy job ask Jive for a token no connector issues.
  */
 export const RETIRED_DEPLOY_TOKEN_SECRET = "GH_PAGES_DEPLOY_TOKEN";
-
-/** Hook scripts, which the build script cannot be: the build hook runs it, so naming one would loop. */
-const HOOK_SCRIPT_PREFIX = "jive:cicd:";
 
 /**
  * A bare lowercase hostname of two or more DNS labels, such as "docs.example.com": no scheme, port or path. It is
@@ -30,15 +33,6 @@ const Hostname = Schema.NonEmptyString.check(
   Schema.isPattern(/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/),
 );
 
-/** Why a folder cannot be the site; none when it can. */
-function outputDirProblem(path: string): Option.Option<string> {
-  if (path.startsWith("/") || /^[A-Za-z]:/.test(path)) return Option.some(`"${path}" must be relative to the package`);
-  const segments = path.split(/[\\/]/).filter((segment) => segment !== "" && segment !== ".");
-  if (segments.length === 0) return Option.some(`"${path}" is the package itself, which would publish its source and node_modules`);
-  if (segments.includes("..")) return Option.some(`"${path}" must stay inside the package`);
-  return Option.none();
-}
-
 /**
  * `Schema.OptionFromNullOr`, spelled out so the description sits on the nullable shape the JSON Schema is generated
  * from; one on the Option it decodes to never reaches the editor.
@@ -46,30 +40,20 @@ function outputDirProblem(path: string): Option.Option<string> {
 const Domain = Schema.NullOr(Hostname)
   .annotate({
     description:
-      "The site's custom domain, e.g. \"docs.example.com\", or null to serve it at https://<owner>.github.io/<repository>/. The build writes it as the site's CNAME file, which is what makes GitHub Pages serve the site there; the DNS record pointing it at GitHub Pages is yours to create.",
+      'The site\'s custom domain, e.g. "docs.example.com", or null to serve it at https://<owner>.github.io/<repository>/. The build writes the CNAME file and production deploys reconcile its DNS CNAME record (<domain> -> <owner>.github.io) for subdomains through domain-host.',
   })
   .pipe(Schema.decodeTo(Schema.Option(Schema.toType(Hostname)), SchemaTransformation.optionFromNullOr()));
 
-/** Rejects `preview` and `previews` keys in generated JSON Schema so editors flag them immediately. */
-const forbidPreviewKeys = Schema.makeFilter(() => true, {
-  toJsonSchema: () => ({
-    properties: {
-      preview: false,
-      previews: false,
-    },
-  }),
-});
+/** Constrains generated Draft-07 JSON Schema property names to `keys` so editors reject unknown keys immediately. */
+const allowOnlyKeys = (keys: ReadonlyArray<string>) =>
+  Schema.makeFilter(() => true, {
+    toJsonSchema: () => ({ propertyNames: { enum: [...keys] } }),
+  });
 
-/** The `app-github-pages` block. Every field is required, so the schema lists everything a package can configure. */
+/** The `app-github-pages` block. Every field is required and no additional properties are allowed. */
 export const AppGithubPagesSchema = Schema.Struct({
-  buildScript: Schema.NonEmptyString.annotate({
-    description: 'The package.json script that writes the site into outputDir, e.g. "build". The build hook runs it as `bun run <buildScript>`.',
-  }),
-  outputDir: Schema.NonEmptyString.annotate({
-    description: 'The folder, relative to the package, that buildScript writes the site into, e.g. "dist". Its contents are what GitHub Pages serves.',
-  }).check(Schema.makeFilter((path) => Option.getOrElse(outputDirProblem(path), () => true))),
   domain: Domain,
-}).check(forbidPreviewKeys);
+}).check(allowOnlyKeys(["domain"]));
 export type AppGithubPagesConfig = Schema.Schema.Type<typeof AppGithubPagesSchema>;
 
 /**
@@ -87,6 +71,12 @@ export const GithubPagesCicdSchema = Schema.Struct({
   }),
 });
 
+/** The `jive` block, validated strictly (`onExcessProperty: "error"`) so unknown keys under `jive` or `app-github-pages` fail. */
+export const JiveBlockSchema = Schema.Struct({
+  cicd: Schema.OptionFromOptionalKey(GithubPagesCicdSchema),
+  "app-github-pages": AppGithubPagesSchema,
+}).check(allowOnlyKeys(["cicd", ABSTRACT_KEY]));
+
 /** The `jive` block, as `jive:cicd:get-config` prints it. */
 export const JivePackageConfig = Schema.Struct({
   cicd: GithubPagesCicdSchema,
@@ -100,10 +90,7 @@ const BasePackageJsonSchema = makeJivePackageJsonSchema({
 
 export const PackageJsonSchema = Schema.Struct({
   ...BasePackageJsonSchema.fields,
-  jive: Schema.Struct({
-    cicd: Schema.OptionFromOptionalKey(GithubPagesCicdSchema),
-    "app-github-pages": AppGithubPagesSchema,
-  }).check(forbidPreviewKeys),
+  jive: JiveBlockSchema,
 }).check(
   Schema.makeFilter((manifest) =>
     Option.isSome(Option.fromUndefinedOr(manifest.scripts["jive:cicd:build:plan"])) || Option.isSome(manifest.jive.cicd)
@@ -156,7 +143,6 @@ export function crossFieldErrors(
   packageJson: Pick<PackageJson, "scripts"> & { readonly jive: { readonly cicd: Option.Option<CicdConfig>; readonly [ABSTRACT_KEY]: AppGithubPagesConfig } },
 ): ReadonlyArray<string> {
   const { cicd: maybeCicd } = packageJson.jive;
-  const { buildScript } = packageJson.jive[ABSTRACT_KEY];
   const errors: Array<string> = [];
 
   if (Option.isSome(maybeCicd)) {
@@ -176,12 +162,8 @@ export function crossFieldErrors(
       );
     }
   }
-  if (buildScript.startsWith(HOOK_SCRIPT_PREFIX)) {
-    errors.push(
-      `jive.${ABSTRACT_KEY}.buildScript is "${buildScript}", a hook script; the build hook runs buildScript, so it must name the script that builds the site`,
-    );
-  } else if (!Object.hasOwn(packageJson.scripts, buildScript)) {
-    errors.push(`jive.${ABSTRACT_KEY}.buildScript is "${buildScript}", which is not a script in package.json`);
+  if (!Object.hasOwn(packageJson.scripts, SITE_BUILD_SCRIPT)) {
+    errors.push(`package.json scripts must define "${SITE_BUILD_SCRIPT}", which writes the built site into "${SITE_OUTPUT_DIR}/"`);
   }
   return errors;
 }

@@ -5,10 +5,10 @@ import { effunct, type EffectGen } from "effective-modules";
 import { OSPlatformImpl, SPAWN_PROCESS_DEFAULTS, type SpawnProcessInput } from "jive-abstract-library";
 import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { AppGithubPagesModules, appGithubPagesModules } from "../index";
-import type { ISite } from "./interface";
 import type { AppGithubPagesConfig } from "../../public/manifest";
+import { AppGithubPagesModules, appGithubPagesModules } from "../index";
 import { SiteImpl } from "./impl";
+import type { ISite } from "./interface";
 
 /**
  * SiteImpl on a real folder on disk. The build script is a fake process, since what it writes is there already, and
@@ -21,11 +21,10 @@ function test(name: string, body: () => EffectGen<void, unknown, never>) {
   });
 }
 
-const outputDir = resolve(import.meta.dir, "../../../../node_modules/.cache/site-files-test");
+const packageRoot = resolve(import.meta.dir, "../../../../node_modules/.cache/site-files-test");
+const outputDir = join(packageRoot, "dist");
 const cname = join(outputDir, "CNAME");
 const config: AppGithubPagesConfig = {
-  buildScript: "build",
-  outputDir,
   domain: Option.some("docs.jive.sh"),
 };
 
@@ -38,22 +37,28 @@ const SITE: Record<string, string> = {
 };
 
 beforeEach(async () => {
-  rmSync(outputDir, { recursive: true, force: true });
+  rmSync(packageRoot, { recursive: true, force: true });
   await Promise.all(Object.entries(SITE).map(([path, text]) => Bun.write(join(outputDir, path), text)));
 });
-afterAll(() => rmSync(outputDir, { recursive: true, force: true }));
+afterAll(() => rmSync(packageRoot, { recursive: true, force: true }));
 
-const run = <A>(body: (site: ISite) => EffectGen<A, string>) =>
-  pipe(
+const run = <A>(body: (site: ISite) => EffectGen<A, string>) => {
+  const osPlatform = OSPlatformImpl.mockLayer({
+    *getCurrentDirectory() {
+      return packageRoot;
+    },
+  });
+  return pipe(
     Effect.result(
       effunct(function* (): EffectGen<A, string, AppGithubPagesModules.Site> {
         return yield* body(yield* appGithubPagesModules.Site);
       })(),
     ),
-    Effect.provide(pipe(SiteImpl.Layer, Layer.provideMerge(OSPlatformImpl.Layer), Layer.provideMerge(BunFileSystem.layer))),
+    Effect.provide(pipe(SiteImpl.Layer, Layer.provide(osPlatform), Layer.provide(BunFileSystem.layer))),
   );
+};
 
-const listFiles = () => run((site) => site.files(config));
+const listFiles = () => run((site) => site.files());
 
 /** Leaves the site with this CNAME file, or without one. */
 function* putCname(maybeText: Option.Option<string>) {
@@ -71,6 +76,9 @@ function build(input: { readonly domain: Option.Option<string>; readonly exitCod
   const spawned: Array<SpawnProcessInput> = [];
   const logs: Array<string> = [];
   const osPlatform = OSPlatformImpl.mockLayer({
+    *getCurrentDirectory() {
+      return packageRoot;
+    },
     *spawnProcess(process: SpawnProcessInput) {
       yield* Effect.sync(() => spawned.push(process));
       return { exitCode: input.exitCode, stdout: "", stderr: "" };
@@ -80,7 +88,6 @@ function build(input: { readonly domain: Option.Option<string>; readonly exitCod
     Effect.result(
       effunct(function* (): EffectGen<void, string, AppGithubPagesModules.Site> {
         yield* (yield* appGithubPagesModules.Site).build({
-          ...config,
           domain: input.domain,
         });
       })(),
@@ -124,14 +131,14 @@ describe("build", () => {
       domain: maybeDomain,
       maybeCname: Option.some("old.jive.sh\n"),
       maybeWritten: Option.some("docs.jive.sh\n"),
-      warnings: [`Warn: ${cname} named "old.jive.sh"; replaced with jive.app-github-pages.domain, "docs.jive.sh"`],
+      warnings: ['Warn: dist/CNAME named "old.jive.sh"; replaced with jive.app-github-pages.domain, "docs.jive.sh"'],
     },
     {
       name: "removes a CNAME when there is no domain, saying what it named",
       domain: Option.none(),
       maybeCname: Option.some("old.jive.sh\n"),
       maybeWritten: Option.none(),
-      warnings: [`Warn: Removed ${cname}, which named "old.jive.sh": jive.app-github-pages.domain is null, so the site is served without a custom domain`],
+      warnings: ['Warn: Removed dist/CNAME, which named "old.jive.sh": jive.app-github-pages.domain is null, so the site is served without a custom domain'],
     },
     {
       name: "writes no CNAME without a domain",
@@ -174,13 +181,15 @@ describe("build", () => {
     expect(existsSync(cname)).toBe(false);
   });
 
-  test("fails, naming outputDir, when the build script wrote no index.html", function* () {
+  test("fails, naming dist/index.html, when the build script wrote no index.html", function* () {
     rmSync(join(outputDir, "index.html"));
     const { result } = yield* build({ domain: maybeDomain, exitCode: 0 });
     expect(result).toEqual(
       expect.objectContaining({
         _tag: "Failure",
-        failure: expect.stringContaining(`is jive.app-github-pages.outputDir "${outputDir}" where it writes the site?`),
+        failure: expect.stringContaining(
+          'bun run build wrote no dist/index.html, which GitHub Pages serves at the site\'s root; ensure the "build" script writes its output into "dist/"',
+        ),
       }),
     );
   });
@@ -203,25 +212,25 @@ describe("check", () => {
       name: "a CNAME naming another domain",
       domain: maybeDomain,
       maybeCname: Option.some("old.jive.sh\n"),
-      problems: [`${cname} names "old.jive.sh", not jive.app-github-pages.domain "docs.jive.sh"`],
+      problems: ['dist/CNAME names "old.jive.sh", not jive.app-github-pages.domain "docs.jive.sh"'],
     },
     {
       name: "an empty CNAME",
       domain: maybeDomain,
       maybeCname: Option.some(""),
-      problems: [`${cname} names "", not jive.app-github-pages.domain "docs.jive.sh"`],
+      problems: ['dist/CNAME names "", not jive.app-github-pages.domain "docs.jive.sh"'],
     },
     {
       name: "no CNAME for the domain",
       domain: maybeDomain,
       maybeCname: Option.none(),
-      problems: [`${cname} is missing, so GitHub Pages would not serve the site at docs.jive.sh`],
+      problems: ["dist/CNAME is missing, so GitHub Pages would not serve the site at docs.jive.sh"],
     },
     {
       name: "a CNAME without a domain",
       domain: Option.none(),
       maybeCname: Option.some("old.jive.sh\n"),
-      problems: [`${cname} names "old.jive.sh", but jive.app-github-pages.domain is null`],
+      problems: ['dist/CNAME names "old.jive.sh", but jive.app-github-pages.domain is null'],
     },
     {
       name: "neither a CNAME nor a domain",
@@ -240,7 +249,7 @@ describe("check", () => {
             ? { _tag: "Success" }
             : {
                 _tag: "Failure",
-                failure: `${outputDir} is not a site ready to publish; run jive:cicd:build:\n${problems.map((problem) => `  - ${problem}`).join("\n")}`,
+                failure: `dist is not a site ready to publish; run jive:cicd:build:\n${problems.map((problem) => `  - ${problem}`).join("\n")}`,
               },
         ),
       );
@@ -265,19 +274,19 @@ describe("files", () => {
     expect(result).toEqual(
       expect.objectContaining({
         _tag: "Failure",
-        failure: `${join(outputDir, "guides/leak.txt")} is a SymbolicLink, not a file; the site may hold only files and folders`,
+        failure: "dist/guides/leak.txt is a SymbolicLink, not a file; the site may hold only files and folders",
       }),
     );
   });
 
-  test("refuses a .git directory inside outputDir", function* () {
+  test("refuses a .git directory inside dist/", function* () {
     mkdirSync(join(outputDir, ".git"), { recursive: true });
     writeFileSync(join(outputDir, ".git", "HEAD"), "ref: refs/heads/main\n");
     const result = yield* listFiles();
     expect(result).toEqual(
       expect.objectContaining({
         _tag: "Failure",
-        failure: `${join(outputDir, ".git")} is a .git entry; the built site may not contain Git metadata`,
+        failure: "dist/.git is a .git entry; the built site may not contain Git metadata",
       }),
     );
   });
@@ -287,7 +296,7 @@ describe("blobs and contents", () => {
   test("names each file by the blob git itself makes of it, with its size, in the order files lists them", function* () {
     // An image whose bytes aren't text, and an empty file: git hashes both as they are.
     writeFileSync(join(outputDir, "logo.png"), new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x00, 0xff, 0x0d, 0x0a]));
-    const result = yield* run((site) => site.blobs(config));
+    const result = yield* run((site) => site.blobs());
     if (result._tag !== "Success") throw new Error(JSON.stringify(result));
     const listed = yield* listFiles();
     expect(result.success.map(({ path }) => path)).toEqual(listed._tag === "Success" ? [...listed.success] : []);
@@ -297,11 +306,11 @@ describe("blobs and contents", () => {
     }
   });
 
-  test("reads a file's bytes by its path from outputDir", function* () {
-    const result = yield* run((site) => site.contents(config, "guides/start/index.html"));
+  test("reads a file's bytes by its path from dist/", function* () {
+    const result = yield* run((site) => site.contents("guides/start/index.html"));
     expect(result).toEqual(expect.objectContaining({ _tag: "Success", success: new TextEncoder().encode("<h1>Start</h1>") }));
-    expect(yield* run((site) => site.contents(config, "missing.html"))).toEqual(
-      expect.objectContaining({ _tag: "Failure", failure: expect.stringContaining(`Cannot read ${join(outputDir, "missing.html")}`) }),
+    expect(yield* run((site) => site.contents("missing.html"))).toEqual(
+      expect.objectContaining({ _tag: "Failure", failure: expect.stringContaining("Cannot read dist/missing.html") }),
     );
   });
 });

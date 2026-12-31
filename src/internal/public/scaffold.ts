@@ -102,7 +102,7 @@ function indexHtml(input: ScaffoldInput): string {
 function readme(input: ScaffoldInput): string {
   const served = Option.match(input.domain, {
     onNone: () => "at `https://<owner>.github.io/<repository>/`",
-    onSome: (domain) => `at \`${domain}\`, once its DNS record points at GitHub Pages`,
+    onSome: (domain) => `at \`${domain}\` (whose DNS CNAME is reconciled via \`domain-host\` on deploy)`,
   });
   return lines(
     `# ${input.packageName}`,
@@ -111,7 +111,7 @@ function readme(input: ScaffoldInput): string {
     "CLI builds it and, on every push to `main`, publishes it to the `gh-pages` branch and has GitHub Pages build it.",
     "",
     "- `src/index.html` is the site; `bun run build` bundles it into `dist/` with Bun's HTML bundler. Replace the",
-    `  \`build\` script with any generator that writes the site into \`jive.${ABSTRACT_KEY}.outputDir\`.`,
+    "  `build` script with any generator that writes the site into `dist/`.",
     `- \`bun run dev\` keeps \`package.schema.json\` current, so your editor checks the \`jive\` block in package.json.`,
     "- `bun run jive:cicd:audit` type-checks, tests, lints and format-checks the site's own code, then checks the built site.",
     "  A new site has no code to check yet: `tsconfig.json` and `@types/bun` are here for its first script and test.",
@@ -144,8 +144,6 @@ export function scaffoldFiles(input: ScaffoldInput): ScaffoldFiles {
       },
       jive: {
         [ABSTRACT_KEY]: encodeSite({
-          buildScript: "build",
-          outputDir: "dist",
           domain: input.domain,
         }),
       },

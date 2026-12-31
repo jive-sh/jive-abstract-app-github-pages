@@ -2,15 +2,15 @@ import { Effect, FileSystem, Predicate, Schema, SchemaIssue, pipe } from "effect
 import { implementing, type EffectGen } from "effective-modules";
 import { loadPackageJson, type PackageManifestValidator } from "jive-abstract-library";
 import { resolve } from "node:path";
-import { PackageJsonSchema, crossFieldErrors, type PackageJson } from "../../public/manifest";
+import { JiveBlockSchema, PackageJsonSchema, crossFieldErrors, type PackageJson } from "../../public/manifest";
 import { appGithubPagesModules } from "../index";
 import type { IPackage } from "./interface";
 
 const formatSchemaError = SchemaIssue.makeFormatterDefault();
 
 /**
- * Validates the decoded `jive-abstract-app-github-pages` manifest in `rootDir`: rejects excess keys under `jive`
- * (including `preview`/`previews`) and checks cross-field rules.
+ * Validates the decoded `jive-abstract-app-github-pages` manifest in `rootDir`: rejects unknown keys under `jive`
+ * (including removed `buildScript` / `outputDir` fields and `preview` / `previews`) and checks cross-field rules.
  */
 export function validateAppGithubPagesManifestIn(rootDir: string): PackageManifestValidator<PackageJson> {
   return (packageJson) =>
@@ -26,7 +26,7 @@ export function validateAppGithubPagesManifestIn(rootDir: string): PackageManife
       });
       if (Predicate.isObject(rawParsed) && "jive" in rawParsed) {
         yield* pipe(
-          Schema.decodeUnknownEffect(PackageJsonSchema.fields.jive, { onExcessProperty: "error" })(rawParsed["jive"]),
+          Schema.decodeUnknownEffect(JiveBlockSchema, { onExcessProperty: "error" })(rawParsed["jive"]),
           Effect.catchTag("SchemaError", (e) => Effect.fail(`package.json does not match the abstract's schema:\n${formatSchemaError(e.issue)}`)),
         );
       }

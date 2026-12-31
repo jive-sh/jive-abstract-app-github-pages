@@ -15,8 +15,6 @@
   },
   "jive": {
     "app-github-pages": {
-      "buildScript": "build",
-      "outputDir": "dist",
       "domain": null
     }
   }

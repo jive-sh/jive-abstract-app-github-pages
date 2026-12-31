@@ -5,9 +5,12 @@
 export {
   ABSTRACT_KEY,
   AppGithubPagesSchema,
-  RETIRED_DEPLOY_TOKEN_SECRET,
+  JiveBlockSchema,
   JivePackageConfig,
   PackageJsonSchema,
+  RETIRED_DEPLOY_TOKEN_SECRET,
+  SITE_BUILD_SCRIPT,
+  SITE_OUTPUT_DIR,
   crossFieldErrors,
   siteDeployTarget,
   type AppGithubPagesConfig,
@@ -15,4 +18,4 @@ export {
   type PackageJson,
 } from "./internal/public/manifest";
 export { scaffoldFiles, type ScaffoldFiles, type ScaffoldInput } from "./internal/public/scaffold";
-export { customDomainUrl, githubIoUrl } from "./internal/public/site-url";
+export { customDomainUrl, githubIoUrl, githubPagesCnameTarget } from "./internal/public/site-url";

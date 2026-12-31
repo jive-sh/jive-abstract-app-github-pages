@@ -4,16 +4,18 @@ A [Jive](https://github.com/jive-sh/jive) abstract for static sites served by [G
 A site whose `package.json` extends it gets a full CI/CD pipeline with no pipeline code of its own: every push to
 its deploy branch builds the site with whatever generator it uses (Astro, Vite, Bun's HTML bundler, plain files),
 publishes it to the repository's `gh-pages` branch through its Jive organization's static site host
-(`jive org <owner> on static-site-host.site`), and waits until GitHub Pages serves it. The repository keeps no secret,
-and the deploy job holds no GitHub credential.
+(`jive org <owner> on static-site-host.site`), waits until GitHub Pages serves it, and — when a custom `domain` is
+configured — reconciles its DNS `CNAME` record (`<domain> -> <owner>.github.io`) for subdomains through `domain-host`
+(failing CI hard if reconciliation cannot complete). The repository keeps no secret, and the deploy job holds no GitHub
+or DNS credential.
 
 Its CLI is `jive-app-github-pages`, so the target command for a new site is `jive create app github pages`. Today
 the same thing is `jive-app-github-pages create <directory>`.
 
 ## Vocabulary
 
-- **Site**: the folder the package's own build script writes, `outputDir`. Its contents are exactly what GitHub
-  Pages serves.
+- **Site**: the folder `dist/` written by the package's `build` script. Its contents are exactly what GitHub Pages
+  serves.
 - **Publishing branch**: `gh-pages`. Each deploy adds one commit to it whose tree is the built site, so its history is
   the history of deploys. GitHub Pages serves it when the repository's Pages source is "Deploy from a branch",
   `gh-pages`, `/`
@@ -21,7 +23,8 @@ the same thing is `jive-app-github-pages create <directory>`.
 - **Custom domain**: the hostname GitHub Pages serves the site at instead of `https://<owner>.github.io/<repository>/`.
   A branch-published site's custom domain is whatever its `CNAME` file names
   ([custom domains](https://docs.github.com/en/pages/configuring-a-custom-domain-for-your-github-pages-site/managing-a-custom-domain-for-your-github-pages-site)),
-  so the build writes that file from `domain`.
+  so the build writes that file from `domain`, and production deploys reconcile its DNS `CNAME` record
+  (`<domain> -> <owner>.github.io`) for subdomains through `domain-host`.
 
 ## Extending it
 
@@ -48,25 +51,24 @@ the same thing is `jive-app-github-pages create <directory>`.
   },
   "jive": {
     "app-github-pages": {
-      "buildScript": "build",
-      "outputDir": "dist",
       "domain": "docs.acme.com",
     },
   },
 }
 ```
 
-| Field         | Meaning                                                                                                                  |
-| ------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| `buildScript` | The `package.json` script that writes the site into `outputDir`; the build hook runs `bun run <buildScript>`.            |
-| `outputDir`   | The folder, relative to the package, holding the built site. Never the package itself, never outside it.                 |
-| `domain`      | A bare lowercase hostname (`docs.acme.com`, never `https://…`), or `null` for `https://<owner>.github.io/<repository>/`. |
+The build convention is built in: `package.json` defines a `build` script that writes the built static site into `dist/`
+(with `dist/index.html` at the site root).
 
-Every field is required, so the schema shows everything you can configure. Both `bun run jive:cicd:build` and
-`jive-app-github-pages dev` keep `package.schema.json` current, so your editor checks the block as you type it. The
-hooks also enforce rules that span fields:
+| Field    | Meaning                                                                                                                                                                          |
+| -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `domain` | Bare lowercase hostname (`docs.acme.com`, never `https://…`), or `null` for `https://<owner>.github.io/<repository>/`. Build writes `CNAME`; deploy reconciles DNS via `domain-host`. |
 
-- `buildScript` names a script in `package.json`, and not a `jive:cicd:*` hook, which would loop.
+Every field is required and both `package.schema.json` (`propertyNames`) and the manifest validator reject unknown keys.
+Both `bun run jive:cicd:build` and `jive-app-github-pages dev` keep `package.schema.json` current, so your editor checks
+the block as you type it. The hooks also enforce rules that span fields:
+
+- `package.json` scripts must define `build`.
 - Packages still using the transitional legacy `jive.cicd` block (and `jive:cicd:get-config`) must also keep
   `cicd.deploy.previews` false, deploy at most one environment from one branch in `cicd.deploy.branches`, and omit
   `GH_PAGES_DEPLOY_TOKEN` from `cicd.requiredSecrets` (the repository secret versions before 0.3.0 pushed with; see
@@ -103,11 +105,11 @@ Versions before 0.4.0 checked only the built site.
 | Hook               | Behavior                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `build:plan`       | Validates `package.json` and prints the plan-mode `BuildPlan` JSON (`tasks: [{ id: "base", runsOn: "ubuntu-latest", requiredSecrets: [] }]`, `ordering: "parallel"`). Legacy `get-config` remains available during transition for packages still declaring `jive.cicd`. |
-| `build`            | Writes `package.schema.json` (and sets `"$schema": "./package.schema.json"`), validates `package.json` against the abstract's schema and cross-field rules, runs `bun run <buildScript>` and checks it wrote `<outputDir>/index.html`, writes `CNAME` naming `domain` or removes one when `domain` is null (with a warning naming what it replaced or removed), and writes an empty `.nojekyll` (which tells GitHub Pages the branch needs no Jekyll build, since Jekyll would otherwise leave out every file and folder starting with `_`, such as Astro's `_astro/`, per [Jekyll](https://docs.github.com/en/pages/setting-up-a-github-pages-site-with-jekyll/about-github-pages-and-jekyll)). |
-| `audit`            | Validates `package.json` (schema, excess-key check, and cross-field rules), verifies `"$schema": "./package.schema.json"` and that `package.schema.json` exists and matches the current generated schema, runs `jive-abstract-library`'s affected-graph audit (type-check, affected tests, lint, format-check, `renovate.json`; pass `--all` or set `JIVE_AUDIT_FULL=1` for a full run), and runs the `github-pages-site` audit phase checking that the built site has `index.html`, `.nojekyll`, and a `CNAME` exactly when `domain` is set, naming it. |
+| `build`            | Writes `package.schema.json` (and sets `"$schema": "./package.schema.json"`), validates `package.json` against the abstract's strict schema and cross-field rules, runs `bun run build` and checks it wrote `dist/index.html`, writes `dist/CNAME` naming `domain` or removes one when `domain` is null (with a warning naming what it replaced or removed), and writes an empty `dist/.nojekyll` (which tells GitHub Pages the branch needs no Jekyll build, since Jekyll would otherwise leave out every file and folder starting with `_`, such as Astro's `_astro/`, per [Jekyll](https://docs.github.com/en/pages/setting-up-a-github-pages-site-with-jekyll/about-github-pages-and-jekyll)). |
+| `audit`            | Validates `package.json` (strict schema, excess-key check, and cross-field rules), verifies `"$schema": "./package.schema.json"` and that `package.schema.json` exists and matches the current generated schema, runs `jive-abstract-library`'s affected-graph audit (type-check, affected tests, lint, format-check, `renovate.json`; pass `--all` or set `JIVE_AUDIT_FULL=1` for a full run), and runs the `github-pages-site` audit phase checking that `dist/` has `index.html`, `.nojekyll`, and a `CNAME` exactly when `domain` is set, naming it. |
 | `deploy:plan`      | In unified plan mode (`JIVE_DEPLOY_ENVIRONMENT` unset), inspects `JIVE_PIPELINE_CONTEXT` and prints a `UnifiedDeployPlan`: on `main` `COMMIT` or `DIRECT_WORKFLOW_RUN` events, plans a `Production` deploy with `requiredSecrets: []` to where the site is served (`https://<domain>/` once the domain answers over https with a valid certificate, `http://<domain>/` before, or `https://<owner>.github.io/<repository>/` without a domain); on pull requests or other branches, prints `{"tasks":[],"ordering":"sequential"}`. When `JIVE_DEPLOY_ENVIRONMENT` is set (legacy fallback), prints `{"deploy":true,"url":…}` for the configured environment. |
-| `upload-artifacts` | Nothing; the pipeline's artifact already carries `outputDir`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| `deploy`           | Checks the site again and verifies `outputDir` holds only regular files and folders (no symlinks or `.git` metadata), within the static-site-host provider's limits. Then publishes it through the repository's Jive organization (see [Who publishes the site](#who-publishes-the-site)): reads what the site serves, stages only the files it doesn't, publishes the whole site in one commit on the head it read, and asks every 5 seconds whether GitHub Pages serves it, failing when its build fails or after 10 minutes. |
+| `upload-artifacts` | Nothing; the pipeline's artifact already carries `dist/`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `deploy`           | Checks the site again and verifies `dist/` holds only regular files and folders (no symlinks or `.git` metadata), within the static-site-host provider's limits. Then publishes it through the repository's Jive organization (see [Who publishes the site](#who-publishes-the-site)): reads what the site serves, stages only the files it doesn't, publishes the whole site in one commit on the head it read, asks every 5 seconds whether GitHub Pages serves it (failing when its build fails or after 10 minutes), and — when `domain` is configured — reconciles the custom domain's DNS through `domain-host` (walking suffixes via `domain-host.zone get` and creating/updating `CNAME <domain> -> <owner>.github.io` for subdomains, or validating an existing GitHub Pages apex configuration), failing non-zero on conflicts, refusals, or unconfigured apex domains. |
 
 ## Who publishes the site
 
@@ -126,7 +128,7 @@ organization's server and the connection bound to the repository, and prints the
 the repository's GitHub owner in lowercase, `jive-sh` for `jive-sh/docs`, and the site is `<owner>/<repository>`.
 The deploy:
 
-1. names each file of `outputDir` by its path and its git blob SHA-1 (of `blob <byte length>\0` and its bytes);
+1. names each file of `dist/` by its path and its git blob SHA-1 (of `blob <byte length>\0` and its bytes);
 2. runs `publishedFiles`: the commit `gh-pages` is at, `null` before the first deploy, and each file it holds;
 3. runs `stageFiles` for each file whose contents `gh-pages` doesn't hold, the same contents once. Each call carries
    at most 100 files and 2 MiB of contents (`siteFileLimits`), as base64, well under the 5 MiB a Convex function in
@@ -135,7 +137,10 @@ The deploy:
 4. runs `publish` with every file of the site (`{ files: [{ path, sha }], message, expectedHeadSha }`), where
    `expectedHeadSha` is what `publishedFiles` read. The connector commits exactly those files on that head, so a deploy
    that ran meanwhile is never overwritten, and answers the new commit;
-5. runs `publication` with that commit until GitHub Pages serves it or its build fails.
+5. runs `publication` with that commit until GitHub Pages serves it or its build fails;
+6. when `domain` is set, reconciles DNS through `domain-host` (`domain-host.zone get` suffix-walking to find the owning
+   zone under a least-privilege grant, then `domain-host.record list`/`create`/`update` to keep a subdomain `CNAME`
+   pointing `<domain> -> <owner>.github.io`, or verifying an existing GitHub Pages apex configuration).
 
 The organization's server decides who is asking from the ID token's claims, never from what the job sends. A deploy
 job is the repository (`repository:<id>`), and the organization's grant of `publish` on the repository's own site, pinned
@@ -248,8 +253,13 @@ packages still using the legacy `jive.cicd` block must keep `cicd.deploy.preview
   content-creating requests a minute). The connector waits out a short limit, so a first deploy of a site with
   hundreds of images can be slow or fail; a later deploy stages only what changed.
 - **https is not enforced.** "Enforce HTTPS" is a Pages setting that needs `administer` as well.
-- **The DNS record is not created.** `domain` makes GitHub Pages serve the site there; the record pointing the
-  domain at GitHub Pages is yours to create at your DNS provider.
+- **Apex custom domains require pre-configured DNS records.** For subdomains (`domain !== zone.name`, e.g.
+  `docs.example.com`), deploy automatically creates or updates the `CNAME` record pointing to `<owner>.github.io` via
+  `domain-host`, failing hard on conflicts or refusals. For apex domains (`domain === zone.name`), GitHub Pages
+  requires the 4 GitHub Pages `A` records (`185.199.108.153`, `185.199.109.153`, `185.199.110.153`, `185.199.111.153`,
+  optionally paired with GitHub Pages' 4 `AAAA` records) or provider CNAME flattening to `<owner>.github.io`; deploy
+  accepts an existing valid apex configuration without mutating DNS and fails hard with an actionable message otherwise
+  rather than writing an RFC-invalid apex `CNAME`.
 - **No previews.** A repository has one Pages site and no request router, so pull requests do not deploy previews
   today; see [Preview deployments](#preview-deployments) and
   [jive-sh/jive-abstract-app-github-pages#4](https://github.com/jive-sh/jive-abstract-app-github-pages/issues/4) for
@@ -277,13 +287,19 @@ or any Jive server:
     output that isn't JSON, and `bun x @jive-sh/jive` for a job without one;
   - `StaticSiteHostImpl` against a recording of the command line: each action's input, a `null` head, each answer's
     shape, a site the host has no record of, and staged blobs that don't match their bytes;
-  - `DeployerImpl` against fake modules and a test clock: a first deploy, a later one staging only changed contents
-    once each, a site already served, staging in several calls by count and by bytes, the limits, each step's failure
-    stopping the deploy, a failed build and the timeout; and the batching rule over random sites.
+  - `DomainHostImpl` against a recording of the command line: `domain-host.zone get` and `domain-host.record`
+    `list`/`create`/`update`, TTL decoding, missing records, permission refusals, and unexpected shapes;
+  - `DeployerImpl` against fake modules and a test clock: deploys without custom domains (making zero `domain-host`
+    calls), staging only changed contents once each, batching by count and by bytes, limits, failed builds and timeouts,
+    and custom-domain DNS reconciliation (least-privilege suffix-walking, subdomain `CNAME` create/update/idempotency to
+    `<owner>.github.io`, delegated sub-zones, existing valid apex `A`/`AAAA`/flattened `CNAME` acceptance, fail-hard on
+    unconfigured apex, conflicting `A`/`AAAA`, duplicate `CNAME`, missing zones, and refusals).
 - `test/hooks.test.ts` runs `build:plan`, `build`, unified and legacy `deploy:plan`, legacy `get-config`, `upload-artifacts` and `deploy` through the CLI from
   source against the fixture site in `test/fixture`. `deploy` runs against a `jive` on `PATH` that stands in for the
-  organization (`test/fake-jive.ts`), keeping the site's files between deploys: a first deploy, a second that stages
-  nothing, a refusal and a failed build. It also runs `create`, then the new package's own build, audit and `dev`.
+  organization (`test/fake-jive.ts`), keeping the site's files and DNS zones/records between deploys: a first deploy, a
+  second that stages nothing, a refusal, a failed build, and custom-domain DNS reconciliation (create/update,
+  idempotency, and DNS refusal failing non-zero). It also runs `create`, then the new package's own build, audit and
+  `dev`.
 
 What only a consumer's pipeline can test: that the organization's server and its GitHub connector accept the deploy
 job and refuse the rest, that `bun x @jive-sh/jive` signs in as the job, that the connector writes the files to

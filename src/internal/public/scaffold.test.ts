@@ -49,8 +49,6 @@ test.each([
   },
   "jive": {
     "app-github-pages": {
-      "buildScript": "build",
-      "outputDir": "dist",
       "domain": ${written}
     }
   }

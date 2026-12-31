@@ -167,7 +167,7 @@ describe("hooks", () => {
               runsOn: "ubuntu-latest",
               requiredSecrets: [],
             },
-            "app-github-pages": { buildScript: "build", outputDir: "dist", domain: JSON.parse("null") },
+            "app-github-pages": { domain: JSON.parse("null") },
           },
         },
         JSON.parse("null"),
@@ -177,7 +177,7 @@ describe("hooks", () => {
     const configResult = await run(["bun", cli, "cicd", "get-config"], { cwd: legacyDir, env: {} });
     expect(configResult.exitCode).toBe(0);
     const config = Schema.decodeUnknownSync(Schema.fromJsonString(JivePackageConfig))(configResult.stdout);
-    expect(config["app-github-pages"]).toEqual({ buildScript: "build", outputDir: "dist", domain: Option.none() });
+    expect(config["app-github-pages"]).toEqual({ domain: Option.none() });
     expect(Option.fromUndefinedOr(config.cicd.requiredSecrets)).toEqual(Option.some([]));
     expect(configResult.stdout).toContain('"domain":null');
 
@@ -277,6 +277,74 @@ describe("hooks", () => {
       expect(exitCode).toBe(1);
       expect(stderr).toContain("Page build failed.");
     }, 30_000);
+
+    test("deploy with custom domain reconciles DNS CNAME to <owner>.github.io; second deploy is idempotent; DNS refusal fails non-zero", async () => {
+      const fixturePkgPath = join(fixture, "package.json");
+      const originalPkg = readFileSync(fixturePkgPath, "utf8");
+      const parsed: Record<string, unknown> = JSON.parse(originalPkg);
+      writeFileSync(fixturePkgPath, `${JSON.stringify({ ...parsed, jive: { "app-github-pages": { domain: "docs.jive.sh" } } }, JSON.parse("null"), 2)}\n`);
+      try {
+        const rebuilt = await hook("jive:cicd:build");
+        expect({ exitCode: rebuilt.exitCode, stderr: rebuilt.exitCode === 0 ? "" : rebuilt.stderr }).toEqual({ exitCode: 0, stderr: "" });
+        const site = "org jive-sh on static-site-host.site";
+
+        const initialRecord = {
+          id: "jive.sh/rec-docs",
+          zone: "jive.sh",
+          name: "docs.jive.sh",
+          type: "CNAME",
+          value: "jive-sh-docs.pages.dev",
+          ttlSeconds: Option.none(),
+        };
+        fake.write({
+          ...emptySite,
+          zones: [{ id: "jive.sh", name: "jive.sh", nameServers: ["ns1.cloudflare.com"] }],
+          records: [initialRecord],
+          refusals: { "domain-host.zone:get:docs.jive.sh": 'Error: repository:1444982662 has no grant of "read" on the zone "docs.jive.sh"' },
+        });
+        const firstProd = await deploy();
+        expect({ exitCode: firstProd.exitCode, stderr: firstProd.exitCode === 0 ? "" : firstProd.stderr }).toEqual({ exitCode: 0, stderr: "" });
+        expect(actions()).toEqual([
+          `${site} publishedFiles`,
+          `${site} stageFiles`,
+          `${site} publish`,
+          `${site} publication`,
+          "org jive-sh on domain-host.zone get",
+          "org jive-sh on domain-host.zone get",
+          "org jive-sh on domain-host.record list",
+          "org jive-sh on domain-host.record update",
+        ]);
+        expect(fake.read().records).toEqual([
+          { id: "jive.sh/rec-docs", zone: "jive.sh", name: "docs.jive.sh", type: "CNAME", value: "jive-sh.github.io", ttlSeconds: Option.none() },
+        ]);
+
+        // Second deploy is idempotent: stages nothing and skips domain-host writes.
+        fake.write({ ...fake.read(), calls: [] });
+        const secondProd = await deploy();
+        expect({ exitCode: secondProd.exitCode, stderr: secondProd.exitCode === 0 ? "" : secondProd.stderr }).toEqual({ exitCode: 0, stderr: "" });
+        expect(actions()).toEqual([
+          `${site} publishedFiles`,
+          `${site} publish`,
+          `${site} publication`,
+          "org jive-sh on domain-host.zone get",
+          "org jive-sh on domain-host.zone get",
+          "org jive-sh on domain-host.record list",
+        ]);
+
+        // Refusal on domain-host.record create fails CI hard (exitCode 1).
+        fake.write({
+          ...emptySite,
+          zones: [{ id: "jive.sh", name: "jive.sh", nameServers: ["ns1.cloudflare.com"] }],
+          refusals: { "domain-host.record:create": 'Error: repository:1444982662 has no grant of "write" on the record "jive.sh"' },
+        });
+        const refusedDns = await deploy();
+        expect(refusedDns.exitCode).toBe(1);
+        expect(refusedDns.stderr).toContain('domain-host.record create requires the "write" permission');
+      } finally {
+        writeFileSync(fixturePkgPath, originalPkg);
+        rmSync(join(dist, "CNAME"), { force: true });
+      }
+    });
   });
 });
 
@@ -419,7 +487,7 @@ describe("audit, in the package create wrote", () => {
       expect(missingRef.exitCode).toBe(1);
       expect(missingRef.stderr).toContain('must declare "$schema": "./package.schema.json"');
 
-      // Preview deployment config must fail both build and audit (whether under jive.cicd.deploy.previews or jive.app-github-pages.previews).
+      // Unknown/removed keys under jive.app-github-pages (buildScript, outputDir, previews) must fail both build and audit.
       const RawPackageWithJive = Schema.Struct({
         jive: Schema.Struct({
           "app-github-pages": Schema.Record(Schema.String, Schema.Unknown),
@@ -428,26 +496,28 @@ describe("audit, in the package create wrote", () => {
       const rawDecoded = Schema.decodeUnknownSync(Schema.fromJsonString(RawPackageWithJive))(originalPackageJson);
       const rawJive = rawDecoded.jive;
       const rawSite = rawDecoded.jive["app-github-pages"];
-      writeFileSync(
-        packageJsonPath,
-        `${JSON.stringify(
-          {
-            ...parsed,
-            jive: {
-              ...rawJive,
-              "app-github-pages": { ...rawSite, previews: true },
+      for (const [key, extra] of Object.entries({ previews: true, buildScript: "build", outputDir: "dist" })) {
+        writeFileSync(
+          packageJsonPath,
+          `${JSON.stringify(
+            {
+              ...parsed,
+              jive: {
+                ...rawJive,
+                "app-github-pages": { ...rawSite, [key]: extra },
+              },
             },
-          },
-          JSON.parse("null"),
-          2,
-        )}\n`,
-      );
-      const buildSitePreview = await run(["bun", cli, "cicd", "build"], { cwd: created, env: {} });
-      expect(buildSitePreview.exitCode).toBe(1);
-      expect(buildSitePreview.stderr).toContain("previews");
-      const auditSitePreview = await audit();
-      expect(auditSitePreview.exitCode).toBe(1);
-      expect(auditSitePreview.stderr).toContain("previews");
+            JSON.parse("null"),
+            2,
+          )}\n`,
+        );
+        const buildRejected = await run(["bun", cli, "cicd", "build"], { cwd: created, env: {} });
+        expect(buildRejected.exitCode).toBe(1);
+        expect(buildRejected.stderr).toContain(key);
+        const auditRejected = await audit();
+        expect(auditRejected.exitCode).toBe(1);
+        expect(auditRejected.stderr).toContain(key);
+      }
 
       writeFileSync(
         packageJsonPath,
