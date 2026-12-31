@@ -5,7 +5,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 /**
  * Jive's command line as a deploy job runs it, `jive org <organization> on <resource> <action> --input @<file>`,
  * standing in for the organization's server and its connectors: it keeps a site's published files, staged blobs,
- * and DNS zones/records in the JSON file `FAKE_JIVE_STATE` names, records each call there, and answers as the
+ * and DNS zones/record sets in the JSON file `FAKE_JIVE_STATE` names, records each call there, and answers as the
  * connectors do. Run as `bun fake-jive.ts <arguments>` by a `jive` a test writes (test/fake-jive-on-path.ts).
  */
 
@@ -15,12 +15,12 @@ const FakeZone = Schema.Struct({
   name: Schema.String,
   nameServers: Schema.Array(Schema.String),
 });
-const FakeDnsRecord = Schema.Struct({
+const FakeDnsRecordSet = Schema.Struct({
   id: Schema.String,
   zone: Schema.String,
   name: Schema.String,
   type: Schema.String,
-  value: Schema.String,
+  values: Schema.Array(Schema.String),
   ttlSeconds: Schema.OptionFromNullOr(Schema.Number),
 });
 export const FakeJiveState = Schema.Struct({
@@ -28,7 +28,7 @@ export const FakeJiveState = Schema.Struct({
   files: Schema.Array(Blob),
   blobs: Schema.Array(Schema.String),
   zones: Schema.Array(FakeZone),
-  records: Schema.Array(FakeDnsRecord),
+  recordSets: Schema.Array(FakeDnsRecordSet),
   /** What `publication` answers, in turn; its last answer stays. */
   publications: Schema.Array(Schema.Unknown),
   /** The actions refused (keyed by `<resource>:<action>:<id>`, `<resource>:<action>`, or `<action>`), each with stderr text. */
@@ -45,7 +45,7 @@ const decodeArguments = Schema.decodeUnknownOption(
     Schema.Literal("org"),
     Schema.String,
     Schema.Literal("on"),
-    Schema.Literals(["static-site-host.site", "domain-host.zone", "domain-host.record"]),
+    Schema.Literals(["static-site-host.site", "domain-host.zone", "domain-host.recordSet"]),
     Schema.String,
     Schema.Literal("--input"),
     Schema.String,
@@ -59,15 +59,14 @@ const decodeStage = Schema.decodeUnknownSync(
 const decodePublish = Schema.decodeUnknownSync(
   Schema.Struct({ id: Schema.String, files: Schema.Array(Blob), message: Schema.String, expectedHeadSha: Schema.OptionFromNullOr(Schema.String) }),
 );
-const decodeRecordList = Schema.decodeUnknownSync(Schema.Struct({ parent: Schema.Struct({ zone: Schema.String }) }));
-const decodeRecordCreate = Schema.decodeUnknownSync(
-  Schema.Struct({ spec: Schema.Struct({ zone: Schema.String, name: Schema.String, type: Schema.String, value: Schema.String }) }),
+const decodeRecordSetCreate = Schema.decodeUnknownSync(
+  Schema.Struct({ spec: Schema.Struct({ zone: Schema.String, name: Schema.String, type: Schema.String, values: Schema.Array(Schema.String) }) }),
 );
-const decodeRecordUpdate = Schema.decodeUnknownSync(Schema.Struct({ id: Schema.String, changes: Schema.Struct({ value: Schema.String }) }));
+const decodeRecordSetUpdate = Schema.decodeUnknownSync(Schema.Struct({ id: Schema.String, changes: Schema.Struct({ values: Schema.Array(Schema.String) }) }));
 const encodeFound = Schema.encodeSync(
   Schema.Struct({ status: Schema.Literal("found"), headSha: Schema.OptionFromNullOr(Schema.String), files: Schema.Array(Blob) }),
 );
-const encodeDnsRecord = Schema.encodeSync(FakeDnsRecord);
+const encodeDnsRecordSet = Schema.encodeSync(FakeDnsRecordSet);
 
 const gitBlobSha = (bytes: Uint8Array): string => createHash("sha1").update(`blob ${bytes.byteLength}\0`).update(bytes).digest("hex");
 
@@ -93,9 +92,16 @@ function main(): number {
     process.stdout.write(`${JSON.stringify(value)}\n`);
     return 0;
   };
-  const maybeInputId = Schema.decodeUnknownOption(Schema.Struct({ id: Schema.String }))(input);
+  const maybeInputId = Option.orElse(
+    Option.map(Schema.decodeUnknownOption(Schema.Struct({ id: Schema.String }))(input), ({ id }) => id),
+    () =>
+      Option.map(
+        Schema.decodeUnknownOption(Schema.Struct({ spec: Schema.Struct({ zone: Schema.String, name: Schema.String, type: Schema.String }) }))(input),
+        ({ spec }) => `${spec.zone.toLowerCase()}/${spec.name.toLowerCase()}/${spec.type.toLowerCase()}`,
+      ),
+  );
   const maybeRefusal = Option.orElse(
-    Option.flatMap(maybeInputId, ({ id }) => Record.get(state.refusals, `${resource}:${action}:${id}`)),
+    Option.flatMap(maybeInputId, (id) => Record.get(state.refusals, `${resource}:${action}:${id}`)),
     () => Option.orElse(Record.get(state.refusals, `${resource}:${action}`), () => Record.get(state.refusals, action)),
   );
   if (Option.isSome(maybeRefusal)) return refuse(maybeRefusal.value);
@@ -110,32 +116,47 @@ function main(): number {
     });
   }
 
-  if (resource === "domain-host.record") {
+  if (resource === "domain-host.recordSet") {
     switch (action) {
-      case "list": {
-        const { parent } = decodeRecordList(input);
-        const matching = state.records.filter((record) => record.zone.toLowerCase() === parent.zone.toLowerCase()).map((record) => encodeDnsRecord(record));
-        return answer({ status: "listed", resources: matching });
+      case "get": {
+        const { id } = decodeIdInput(input);
+        const maybeRecordSet = Arr.findFirst(state.recordSets, (recordSet) => recordSet.id.toLowerCase() === id.toLowerCase());
+        return Option.match(maybeRecordSet, {
+          onNone: () => answer({ status: "missing" }),
+          onSome: (recordSet) => answer({ status: "found", resource: encodeDnsRecordSet(recordSet) }),
+        });
       }
       case "create": {
-        const { spec } = decodeRecordCreate(input);
-        const created: (typeof FakeDnsRecord)["Type"] = {
-          id: `${spec.zone}/rec-${state.records.length + 1}`,
+        const { spec } = decodeRecordSetCreate(input);
+        const id = `${spec.zone.toLowerCase()}/${spec.name.toLowerCase()}/${spec.type.toLowerCase()}`;
+        const upperType = spec.type.toUpperCase();
+        const maybeConflict = Arr.findFirst(
+          state.recordSets,
+          (existing) =>
+            existing.zone.toLowerCase() === spec.zone.toLowerCase() &&
+            existing.name.toLowerCase() === spec.name.toLowerCase() &&
+            (existing.type.toUpperCase() === upperType || upperType === "CNAME" || existing.type.toUpperCase() === "CNAME"),
+        );
+        if (Option.isSome(maybeConflict)) {
+          return refuse(`Conflicting ${maybeConflict.value.type} record set "${maybeConflict.value.id}" already exists`);
+        }
+        const created: (typeof FakeDnsRecordSet)["Type"] = {
+          id,
           zone: spec.zone,
           name: spec.name,
-          type: spec.type.toUpperCase(),
-          value: spec.value,
+          type: upperType,
+          values: spec.values,
           ttlSeconds: Option.none(),
         };
-        return answer({ status: "ready", resource: encodeDnsRecord(created) }, { ...state, records: [...state.records, created] });
+        return answer({ status: "ready", resource: encodeDnsRecordSet(created) }, { ...state, recordSets: [...state.recordSets, created] });
       }
       case "update": {
-        const { id, changes } = decodeRecordUpdate(input);
-        const maybeExisting = Arr.findFirst(state.records, (record) => record.id === id);
+        const { id, changes } = decodeRecordSetUpdate(input);
+        const maybeExisting = Arr.findFirst(state.recordSets, (recordSet) => recordSet.id.toLowerCase() === id.toLowerCase());
         if (Option.isNone(maybeExisting)) return answer({ status: "missing" });
-        const updated: (typeof FakeDnsRecord)["Type"] = { ...maybeExisting.value, value: changes.value };
-        const records = state.records.map((record) => (record.id === id ? updated : record));
-        return answer({ status: "ready", resource: encodeDnsRecord(updated) }, { ...state, records });
+        const updated: (typeof FakeDnsRecordSet)["Type"] = { ...maybeExisting.value, values: changes.values };
+        const recordSets = state.recordSets.map((recordSet) => (recordSet.id.toLowerCase() === id.toLowerCase() ? updated : recordSet));
+        return answer({ status: "ready", resource: encodeDnsRecordSet(updated) }, { ...state, recordSets });
       }
       default:
         return refuse(`fake jive: no action ${resource} ${action}`);

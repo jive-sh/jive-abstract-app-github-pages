@@ -4,7 +4,8 @@ import type { PipelineContext } from "jive-abstract-library";
 import { siteFileLimits } from "jive-resource-provider-static-site-host";
 import { ABSTRACT_KEY, SITE_OUTPUT_DIR, resolvedSiteDeployTarget } from "../../public/manifest";
 import { githubPagesCnameTarget } from "../../public/site-url";
-import type { DnsZone } from "../domain-host/interface";
+import { recordSetId } from "../domain-host/impl";
+import type { DnsRecordSet, DnsZone } from "../domain-host/interface";
 import { appGithubPagesModules } from "../index";
 import type { BuiltFile } from "../site/interface";
 import type { SiteAddress, SitePublication } from "../static-site-host/interface";
@@ -28,13 +29,17 @@ export function normalizeDnsName(name: string): string {
   return name.trim().toLowerCase().replace(/\.+$/, "");
 }
 
-/** Resolves a DNS record name inside `zone` (`@`, relative label, or FQDN) to its normalized FQDN. */
-export function canonicalDnsNameInZone(name: string, zone: string): string {
+/**
+ * Converts `domain` into its DNS name relative to `zone`: `"@"` for the zone apex, or the relative label(s)
+ * (e.g. `"docs"` for `"docs.jive.sh"` in `"jive.sh"`, `"a.b"` for `"a.b.jive.sh"` in `"jive.sh"`).
+ */
+export function relativeDnsNameInZone(domain: string, zone: string): string {
   const normalizedZone = normalizeDnsName(zone);
-  const normalizedName = normalizeDnsName(name);
-  if (normalizedName === "" || normalizedName === "@" || normalizedName === normalizedZone) return normalizedZone;
-  if (normalizedName.endsWith(`.${normalizedZone}`)) return normalizedName;
-  return `${normalizedName}.${normalizedZone}`;
+  const normalizedDomain = normalizeDnsName(domain);
+  if (normalizedDomain === "" || normalizedDomain === "@" || normalizedDomain === normalizedZone) return "@";
+  const suffix = `.${normalizedZone}`;
+  if (normalizedDomain.endsWith(suffix)) return normalizedDomain.slice(0, -suffix.length);
+  return normalizedDomain;
 }
 
 /**
@@ -52,6 +57,9 @@ export function candidateZonesFor(domain: string): ReadonlyArray<string> {
   }
   return candidates;
 }
+
+const recordSetValues = (maybeRecordSet: Option.Option<DnsRecordSet>): ReadonlyArray<string> =>
+  Option.match(maybeRecordSet, { onNone: () => [], onSome: ({ values }) => values });
 
 /**
  * The files to stage, split into calls each within what one `stageFiles` call carries (`siteFileLimits`), in the
@@ -154,11 +162,14 @@ export class DeployerImpl
 
   /**
    * Reconciles DNS for a custom GitHub Pages domain through `domain-host`:
-   * - For subdomains (`domain !== zone.name`), idempotently creates or updates `CNAME <domain> -> <owner>.github.io`,
-   *   failing hard on conflicting `A`/`AAAA` records, duplicate `CNAME` records, missing zones, or permission refusals.
-   * - For apex domains (`domain === zone.name`), accepts an existing valid GitHub Pages apex setup (the 4 GitHub Pages
-   *   `A` records, optionally with the 4 `AAAA` records, or a flattened apex `CNAME` to `<owner>.github.io`) without
-   *   mutating DNS, and fails hard with an actionable message otherwise rather than writing an invalid apex `CNAME`.
+   * - For subdomains (`relativeName !== "@"`), reads `<zone>/<relativeName>/cname` via `domain-host.recordSet get` and
+   *   idempotently creates or updates `CNAME <relativeName> -> <owner>.github.io` (the connector enforces CNAME conflict
+   *   safety server-side), failing hard on missing zones, conflicts, or permission refusals.
+   * - For apex domains (`relativeName === "@"`), reads `<zone>/@/cname`, `<zone>/@/a`, and `<zone>/@/aaaa` via
+   *   `domain-host.recordSet get`, accepts an existing valid GitHub Pages apex setup (a flattened apex `CNAME` to
+   *   `<owner>.github.io` with no `A`/`AAAA`, or the 4 GitHub Pages `A` records optionally with the 4 `AAAA` records
+   *   and no `CNAME`) without mutating DNS, and fails hard with an actionable message otherwise rather than writing an
+   *   invalid apex `CNAME`.
    */
   private *reconcileCustomDomainDns(input: {
     readonly organization: string;
@@ -167,36 +178,35 @@ export class DeployerImpl
   }): EffectGen<void, string> {
     const { DomainHost } = this.dependencies;
     const { organization, repository, domain } = input;
-    const normalizedDomain = normalizeDnsName(domain);
     const targetHost = githubPagesCnameTarget(repository);
     const normalizedTarget = normalizeDnsName(targetHost);
 
     const zone = yield* this.resolveZone(organization, domain);
-    const normalizedZone = normalizeDnsName(zone.name);
-    const records = yield* DomainHost.listRecords(organization, zone.name);
-    const atDomain = records.filter((record) => canonicalDnsNameInZone(record.name, zone.name) === normalizedDomain);
-    const cnames = atDomain.filter((record) => record.type.toUpperCase() === "CNAME");
-    const conflictingAddresses = atDomain.filter((record) => {
-      const upper = record.type.toUpperCase();
-      return upper === "A" || upper === "AAAA";
-    });
-    const maybeExistingCname = Arr.head(cnames);
+    const relativeName = relativeDnsNameInZone(domain, zone.name);
 
-    if (normalizedDomain === normalizedZone) {
+    if (relativeName === "@") {
+      const maybeApexCname = yield* DomainHost.getRecordSet(organization, recordSetId({ zone: zone.name, name: "@", type: "CNAME" }));
+      const maybeApexA = yield* DomainHost.getRecordSet(organization, recordSetId({ zone: zone.name, name: "@", type: "A" }));
+      const maybeApexAaaa = yield* DomainHost.getRecordSet(organization, recordSetId({ zone: zone.name, name: "@", type: "AAAA" }));
+      const cnameValues = recordSetValues(maybeApexCname);
+      const aValues = recordSetValues(maybeApexA);
+      const aaaaValues = recordSetValues(maybeApexAaaa);
+
       const hasMatchingApexCname =
-        cnames.length === 1 &&
-        Option.exists(maybeExistingCname, (existing) => normalizeDnsName(existing.value) === normalizedTarget) &&
-        conflictingAddresses.length === 0;
+        cnameValues.length === 1 &&
+        Option.exists(Arr.head(cnameValues), (value) => normalizeDnsName(value) === normalizedTarget) &&
+        aValues.length === 0 &&
+        aaaaValues.length === 0;
       if (hasMatchingApexCname) {
         yield* Effect.log(`DNS apex CNAME ${domain} -> ${targetHost} is already configured in zone ${zone.name}`);
         return;
       }
-      const aValues = new Set(atDomain.filter((record) => record.type.toUpperCase() === "A").map((record) => record.value.trim()));
-      const aaaaValues = new Set(atDomain.filter((record) => record.type.toUpperCase() === "AAAA").map((record) => record.value.trim().toLowerCase()));
-      const hasAllGithubIpv4 = aValues.size === GITHUB_PAGES_APEX_IPV4.length && GITHUB_PAGES_APEX_IPV4.every((ip) => aValues.has(ip));
+      const normalizedA = new Set(aValues.map((value) => value.trim()));
+      const normalizedAaaa = new Set(aaaaValues.map((value) => value.trim().toLowerCase()));
+      const hasAllGithubIpv4 = normalizedA.size === GITHUB_PAGES_APEX_IPV4.length && GITHUB_PAGES_APEX_IPV4.every((ip) => normalizedA.has(ip));
       const hasValidIpv6 =
-        aaaaValues.size === 0 || (aaaaValues.size === GITHUB_PAGES_APEX_IPV6.length && GITHUB_PAGES_APEX_IPV6.every((ip) => aaaaValues.has(ip)));
-      if (cnames.length === 0 && hasAllGithubIpv4 && hasValidIpv6) {
+        normalizedAaaa.size === 0 || (normalizedAaaa.size === GITHUB_PAGES_APEX_IPV6.length && GITHUB_PAGES_APEX_IPV6.every((ip) => normalizedAaaa.has(ip)));
+      if (cnameValues.length === 0 && hasAllGithubIpv4 && hasValidIpv6) {
         yield* Effect.log(`DNS apex records for ${domain} already point to GitHub Pages in zone ${zone.name}`);
         return;
       }
@@ -205,33 +215,23 @@ export class DeployerImpl
       );
     }
 
-    if (cnames.length > 1) {
-      return yield* Effect.fail(
-        `Multiple CNAME records exist for "${domain}" in zone "${zone.name}" (${cnames.map(({ value }) => value).join(", ")}); remove duplicate records before deploying`,
-      );
-    }
+    const cnameId = recordSetId({ zone: zone.name, name: relativeName, type: "CNAME" });
+    const maybeExistingCname = yield* DomainHost.getRecordSet(organization, cnameId);
     if (Option.isSome(maybeExistingCname)) {
       const existing = maybeExistingCname.value;
-      if (normalizeDnsName(existing.value) === normalizedTarget) {
+      const maybeExistingValue = Arr.head(existing.values);
+      if (existing.values.length === 1 && Option.exists(maybeExistingValue, (value) => normalizeDnsName(value) === normalizedTarget)) {
         yield* Effect.log(`DNS CNAME ${domain} -> ${targetHost} is already configured in zone ${zone.name}`);
         return;
       }
-      yield* Effect.log(`Updating DNS CNAME ${domain} in zone ${zone.name} from ${existing.value} to ${targetHost}`);
-      yield* DomainHost.updateRecord(organization, { id: existing.id, value: targetHost });
+      yield* Effect.log(`Updating DNS CNAME ${domain} in zone ${zone.name} from [${existing.values.join(", ")}] to ${targetHost}`);
+      yield* DomainHost.updateRecordSet(organization, { id: existing.id, values: [targetHost] });
       yield* Effect.log(`Updated DNS CNAME ${domain} -> ${targetHost} in zone ${zone.name}`);
       return;
     }
 
-    if (conflictingAddresses.length > 0) {
-      const described = conflictingAddresses.map(({ type, value }) => `${type} (${value})`).join(", ");
-      const plural = conflictingAddresses.length > 1;
-      return yield* Effect.fail(
-        `Cannot create DNS CNAME ${domain} -> ${targetHost} in zone "${zone.name}": conflicting ${described} record${plural ? "s" : ""} already exist${plural ? "" : "s"} at "${domain}". Remove the conflicting record${plural ? "s" : ""} through the product that owns ${plural ? "them" : "it"} first.`,
-      );
-    }
-
     yield* Effect.log(`Creating DNS CNAME ${domain} -> ${targetHost} in zone ${zone.name}`);
-    yield* DomainHost.createRecord(organization, { zone: zone.name, name: domain, type: "CNAME", value: targetHost });
+    yield* DomainHost.createRecordSet(organization, { zone: zone.name, name: relativeName, type: "CNAME", values: [targetHost] });
     yield* Effect.log(`Created DNS CNAME ${domain} -> ${targetHost} in zone ${zone.name}`);
   }
 

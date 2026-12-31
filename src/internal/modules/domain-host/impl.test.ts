@@ -4,10 +4,10 @@ import { effunct, type EffectGen } from "effective-modules";
 import { AppGithubPagesModules, appGithubPagesModules } from "../index";
 import { JiveCliImpl } from "../jive-cli/impl";
 import type { OrganizationAction } from "../jive-cli/interface";
-import { DomainHostImpl, RECORD_RESOURCE, ZONE_RESOURCE } from "./impl";
+import { DomainHostImpl, RECORD_SET_RESOURCE, ZONE_RESOURCE, recordSetId } from "./impl";
 import type { IDomainHost } from "./interface";
 
-/** DomainHostImpl against a recording of Jive's command line: `domain-host.zone` and `domain-host.record` actions. */
+/** DomainHostImpl against a recording of Jive's command line: `domain-host.zone` and `domain-host.recordSet` actions. */
 
 const ORG = "jive-sh";
 
@@ -71,11 +71,19 @@ const onZone = (action: string, input: object): OrganizationAction => ({
   input,
 });
 
-const onRecord = (action: string, input: object): OrganizationAction => ({
+const onRecordSet = (action: string, input: object): OrganizationAction => ({
   organization: ORG,
-  resource: RECORD_RESOURCE,
+  resource: RECORD_SET_RESOURCE,
   action,
   input,
+});
+
+describe("recordSetId", () => {
+  test("formats canonical lowercase <zone>/<relativeName>/<type> identifiers", () => {
+    expect(recordSetId({ zone: "Jive.Sh.", name: "Docs", type: "CNAME" })).toBe("jive.sh/docs/cname");
+    expect(recordSetId({ zone: "jive.sh", name: "@", type: "A" })).toBe("jive.sh/@/a");
+    expect(recordSetId({ zone: "jive.sh", name: "@", type: "AAAA" })).toBe("jive.sh/@/aaaa");
+  });
 });
 
 describe("domain-host.zone", () => {
@@ -101,59 +109,111 @@ describe("domain-host.zone", () => {
   });
 });
 
-describe("domain-host.record", () => {
-  test("listRecords sends parent.zone and decodes automatic (null) and explicit TTLs", async () => {
-    const resources = [
-      { id: "jive.sh/rec-1", zone: "jive.sh", name: "docs.jive.sh", type: "CNAME", value: "jive-sh.github.io", ttlSeconds: JSON.parse("null") },
-      { id: "jive.sh/rec-2", zone: "jive.sh", name: "jive.sh", type: "A", value: "185.199.108.153", ttlSeconds: 300 },
-    ];
-    const { result, asked } = await host([{ status: "listed", resources }], (dns) => dns.listRecords(ORG, "jive.sh"));
-    expect(result).toEqual(
+describe("domain-host.recordSet", () => {
+  test("getRecordSet sends id, decodes found (null and explicit TTLs) and missing, and fails clearly on refusal", async () => {
+    const cnameWire = {
+      id: "jive.sh/docs/cname",
+      zone: "jive.sh",
+      name: "docs",
+      type: "CNAME",
+      values: ["jive-sh.github.io"],
+      ttlSeconds: JSON.parse("null"),
+    };
+    const foundCname = await host([{ status: "found", resource: cnameWire }], (dns) => dns.getRecordSet(ORG, "jive.sh/docs/cname"));
+    expect(foundCname.result).toEqual(
       expect.objectContaining({
         _tag: "Success",
-        success: [
-          { id: "jive.sh/rec-1", zone: "jive.sh", name: "docs.jive.sh", type: "CNAME", value: "jive-sh.github.io", maybeTtlSeconds: Option.none() },
-          { id: "jive.sh/rec-2", zone: "jive.sh", name: "jive.sh", type: "A", value: "185.199.108.153", maybeTtlSeconds: Option.some(300) },
-        ],
+        success: Option.some({
+          id: "jive.sh/docs/cname",
+          zone: "jive.sh",
+          name: "docs",
+          type: "CNAME",
+          values: ["jive-sh.github.io"],
+          maybeTtlSeconds: Option.none(),
+        }),
       }),
     );
-    expect(asked).toEqual([onRecord("list", { parent: { zone: "jive.sh" } })]);
+    expect(foundCname.asked).toEqual([onRecordSet("get", { id: "jive.sh/docs/cname" })]);
+
+    const apexAWire = {
+      id: "jive.sh/@/a",
+      zone: "jive.sh",
+      name: "@",
+      type: "A",
+      values: ["185.199.108.153", "185.199.109.153"],
+      ttlSeconds: 300,
+    };
+    const foundA = await host([{ status: "found", resource: apexAWire }], (dns) => dns.getRecordSet(ORG, "jive.sh/@/a"));
+    expect(foundA.result).toEqual(
+      expect.objectContaining({
+        _tag: "Success",
+        success: Option.some({
+          id: "jive.sh/@/a",
+          zone: "jive.sh",
+          name: "@",
+          type: "A",
+          values: ["185.199.108.153", "185.199.109.153"],
+          maybeTtlSeconds: Option.some(300),
+        }),
+      }),
+    );
+    expect(foundA.asked).toEqual([onRecordSet("get", { id: "jive.sh/@/a" })]);
+
+    const missing = await host([{ status: "missing" }], (dns) => dns.getRecordSet(ORG, "jive.sh/docs/cname"));
+    expect(missing.result).toEqual(expect.objectContaining({ _tag: "Success", success: Option.none() }));
+    expect(missing.asked).toEqual([onRecordSet("get", { id: "jive.sh/docs/cname" })]);
+
+    const refused = await refusingHost('has no grant of "read" on the recordSet "jive.sh/docs/cname"', (dns) => dns.getRecordSet(ORG, "jive.sh/docs/cname"));
+    expect(refused.result).toEqual(
+      expect.objectContaining({
+        _tag: "Failure",
+        failure: expect.stringContaining('domain-host.recordSet get requires the "read" permission on "jive.sh/docs/cname"'),
+      }),
+    );
   });
 
-  test("createRecord sends spec and decodes the created record", async () => {
-    const spec = { zone: "jive.sh", name: "docs.jive.sh", type: "CNAME", value: "jive-sh.github.io" };
-    const created = { id: "jive.sh/rec-new", ...spec, ttlSeconds: JSON.parse("null") };
-    const { result, asked } = await host([{ status: "ready", resource: created }], (dns) => dns.createRecord(ORG, spec));
-    expect(result).toEqual(expect.objectContaining({ _tag: "Success", success: { id: "jive.sh/rec-new", ...spec, maybeTtlSeconds: Option.none() } }));
-    expect(asked).toEqual([onRecord("create", { spec })]);
+  test("createRecordSet sends spec, decodes the created record set, and fails clearly on refusal", async () => {
+    const spec = { zone: "jive.sh", name: "docs", type: "CNAME", values: ["jive-sh.github.io"] };
+    const created = { id: "jive.sh/docs/cname", ...spec, ttlSeconds: JSON.parse("null") };
+    const { result, asked } = await host([{ status: "ready", resource: created }], (dns) => dns.createRecordSet(ORG, spec));
+    expect(result).toEqual(expect.objectContaining({ _tag: "Success", success: { id: "jive.sh/docs/cname", ...spec, maybeTtlSeconds: Option.none() } }));
+    expect(asked).toEqual([onRecordSet("create", { spec })]);
+
+    const refused = await refusingHost('has no grant of "write" on the recordSet "jive.sh/docs/cname"', (dns) => dns.createRecordSet(ORG, spec));
+    expect(refused.result).toEqual(
+      expect.objectContaining({
+        _tag: "Failure",
+        failure: expect.stringContaining('domain-host.recordSet create requires the "write" permission on "jive.sh/docs/cname"'),
+      }),
+    );
   });
 
-  test("updateRecord sends id and changes.value, and fails clearly on missing or refusal", async () => {
-    const base = { id: "jive.sh/rec-1", zone: "jive.sh", name: "docs.jive.sh", type: "CNAME", value: "jive-sh.github.io" };
+  test("updateRecordSet sends id and changes.values, and fails clearly on missing or refusal", async () => {
+    const base = { id: "jive.sh/docs/cname", zone: "jive.sh", name: "docs", type: "CNAME", values: ["jive-sh.github.io"] };
     const { result, asked } = await host([{ status: "ready", resource: { ...base, ttlSeconds: JSON.parse("null") } }], (dns) =>
-      dns.updateRecord(ORG, { id: "jive.sh/rec-1", value: "jive-sh.github.io" }),
+      dns.updateRecordSet(ORG, { id: "jive.sh/docs/cname", values: ["jive-sh.github.io"] }),
     );
     expect(result).toEqual(expect.objectContaining({ _tag: "Success", success: { ...base, maybeTtlSeconds: Option.none() } }));
-    expect(asked).toEqual([onRecord("update", { id: "jive.sh/rec-1", changes: { value: "jive-sh.github.io" } })]);
+    expect(asked).toEqual([onRecordSet("update", { id: "jive.sh/docs/cname", changes: { values: ["jive-sh.github.io"] } })]);
 
-    const missing = await host([{ status: "missing" }], (dns) => dns.updateRecord(ORG, { id: "jive.sh/rec-1", value: "jive-sh.github.io" }));
+    const missing = await host([{ status: "missing" }], (dns) => dns.updateRecordSet(ORG, { id: "jive.sh/docs/cname", values: ["jive-sh.github.io"] }));
     expect(missing.result).toEqual(
-      expect.objectContaining({ _tag: "Failure", failure: expect.stringContaining('DNS record "jive.sh/rec-1" no longer exists') }),
+      expect.objectContaining({ _tag: "Failure", failure: expect.stringContaining('DNS record set "jive.sh/docs/cname" no longer exists') }),
     );
 
-    const refused = await refusingHost('has no grant of "write" on the record "jive.sh/rec-1"', (dns) =>
-      dns.updateRecord(ORG, { id: "jive.sh/rec-1", value: "jive-sh.github.io" }),
+    const refused = await refusingHost('has no grant of "write" on the recordSet "jive.sh/docs/cname"', (dns) =>
+      dns.updateRecordSet(ORG, { id: "jive.sh/docs/cname", values: ["jive-sh.github.io"] }),
     );
     expect(refused.result).toEqual(
       expect.objectContaining({
         _tag: "Failure",
-        failure: expect.stringContaining('domain-host.record update requires the "write" permission on "jive.sh/rec-1"'),
+        failure: expect.stringContaining('domain-host.recordSet update requires the "write" permission on "jive.sh/docs/cname"'),
       }),
     );
   });
 
   test("fails when a connector answer does not match the expected schema", async () => {
-    const { result } = await host([{ status: "bogus" }], (dns) => dns.listRecords(ORG, "jive.sh"));
+    const { result } = await host([{ status: "bogus" }], (dns) => dns.getRecordSet(ORG, "jive.sh/docs/cname"));
     expect(result).toEqual(expect.objectContaining({ _tag: "Failure", failure: expect.stringContaining("answered in a shape this abstract doesn't read") }));
   });
 });

@@ -288,18 +288,18 @@ describe("hooks", () => {
         expect({ exitCode: rebuilt.exitCode, stderr: rebuilt.exitCode === 0 ? "" : rebuilt.stderr }).toEqual({ exitCode: 0, stderr: "" });
         const site = "org jive-sh on static-site-host.site";
 
-        const initialRecord = {
-          id: "jive.sh/rec-docs",
+        const initialRecordSet = {
+          id: "jive.sh/docs/cname",
           zone: "jive.sh",
-          name: "docs.jive.sh",
+          name: "docs",
           type: "CNAME",
-          value: "jive-sh-docs.pages.dev",
+          values: ["jive-sh-docs.pages.dev"],
           ttlSeconds: Option.none(),
         };
         fake.write({
           ...emptySite,
           zones: [{ id: "jive.sh", name: "jive.sh", nameServers: ["ns1.cloudflare.com"] }],
-          records: [initialRecord],
+          recordSets: [initialRecordSet],
           refusals: { "domain-host.zone:get:docs.jive.sh": 'Error: repository:1444982662 has no grant of "read" on the zone "docs.jive.sh"' },
         });
         const firstProd = await deploy();
@@ -311,11 +311,11 @@ describe("hooks", () => {
           `${site} publication`,
           "org jive-sh on domain-host.zone get",
           "org jive-sh on domain-host.zone get",
-          "org jive-sh on domain-host.record list",
-          "org jive-sh on domain-host.record update",
+          "org jive-sh on domain-host.recordSet get",
+          "org jive-sh on domain-host.recordSet update",
         ]);
-        expect(fake.read().records).toEqual([
-          { id: "jive.sh/rec-docs", zone: "jive.sh", name: "docs.jive.sh", type: "CNAME", value: "jive-sh.github.io", ttlSeconds: Option.none() },
+        expect(fake.read().recordSets).toEqual([
+          { id: "jive.sh/docs/cname", zone: "jive.sh", name: "docs", type: "CNAME", values: ["jive-sh.github.io"], ttlSeconds: Option.none() },
         ]);
 
         // Second deploy is idempotent: stages nothing and skips domain-host writes.
@@ -328,18 +328,18 @@ describe("hooks", () => {
           `${site} publication`,
           "org jive-sh on domain-host.zone get",
           "org jive-sh on domain-host.zone get",
-          "org jive-sh on domain-host.record list",
+          "org jive-sh on domain-host.recordSet get",
         ]);
 
-        // Refusal on domain-host.record create fails CI hard (exitCode 1).
+        // Refusal on domain-host.recordSet create fails CI hard (exitCode 1).
         fake.write({
           ...emptySite,
           zones: [{ id: "jive.sh", name: "jive.sh", nameServers: ["ns1.cloudflare.com"] }],
-          refusals: { "domain-host.record:create": 'Error: repository:1444982662 has no grant of "write" on the record "jive.sh"' },
+          refusals: { "domain-host.recordSet:create": 'Error: repository:1444982662 has no grant of "write" on the recordSet "jive.sh/docs/cname"' },
         });
         const refusedDns = await deploy();
         expect(refusedDns.exitCode).toBe(1);
-        expect(refusedDns.stderr).toContain('domain-host.record create requires the "write" permission');
+        expect(refusedDns.stderr).toContain('domain-host.recordSet create requires the "write" permission on "jive.sh/docs/cname"');
       } finally {
         writeFileSync(fixturePkgPath, originalPkg);
         rmSync(join(dist, "CNAME"), { force: true });

@@ -2,7 +2,7 @@
   "$schema": "./package.schema.json",
   "license": "MIT",
   "name": "jive-abstract-app-github-pages",
-  "version": "0.13.1",
+  "version": "0.14.0",
   "description": "Jive abstract for static sites served by GitHub Pages: builds the site, publishes it through its Jive organization's static-site-host connector (jive org <owner> on static-site-host.site), and waits until GitHub Pages serves it",
   "type": "module",
   "peerDependencies": {

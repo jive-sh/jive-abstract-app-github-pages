@@ -18,7 +18,7 @@ export interface FakeJiveOnPath {
 const decodeState = Schema.decodeUnknownSync(Schema.fromJsonString(FakeJiveState));
 const encodeState = Schema.encodeSync(Schema.fromJsonString(FakeJiveState));
 
-export const emptySite: FakeJiveState = { headSha: Option.none(), files: [], blobs: [], zones: [], records: [], publications: [], refusals: {}, calls: [] };
+export const emptySite: FakeJiveState = { headSha: Option.none(), files: [], blobs: [], zones: [], recordSets: [], publications: [], refusals: {}, calls: [] };
 
 export function fakeJiveOnPath(state: FakeJiveState = emptySite): FakeJiveOnPath {
   const folder = realpathSync(mkdtempSync(join(tmpdir(), "fake-jive-")));

@@ -1,11 +1,19 @@
 import { Effect, Option, Schema, SchemaIssue, pipe } from "effect";
 import { implementing, type EffectGen } from "effective-modules";
 import { appGithubPagesModules } from "../index";
-import type { DnsRecord, DnsZone, IDomainHost } from "./interface";
+import type { DnsRecordSet, DnsZone, IDomainHost } from "./interface";
 
 /** The resources every action here targets, as `jive org <organization> on` names them. */
 export const ZONE_RESOURCE = "domain-host.zone";
-export const RECORD_RESOURCE = "domain-host.record";
+export const RECORD_SET_RESOURCE = "domain-host.recordSet";
+
+/** Formats a canonical lowercase `domain-host.recordSet` ID: `<zone>/<relativeName>/<type>`. */
+export function recordSetId(input: { readonly zone: string; readonly name: string; readonly type: string }): string {
+  const zone = input.zone.trim().toLowerCase().replace(/\.+$/, "");
+  const name = input.name.trim().toLowerCase().replace(/\.+$/, "");
+  const type = input.type.trim().toLowerCase();
+  return `${zone}/${name}/${type}`;
+}
 
 const formatIssue = SchemaIssue.makeFormatterDefault();
 
@@ -18,31 +26,28 @@ const ZoneWire = Schema.Struct({
 });
 const FoundZone = Schema.Union([Schema.Struct({ status: Schema.Literal("found"), resource: ZoneWire }), Missing]);
 
-const RecordWire = Schema.Struct({
+const RecordSetWire = Schema.Struct({
   id: Schema.String,
   zone: Schema.String,
   name: Schema.String,
   type: Schema.String,
-  value: Schema.String,
+  values: Schema.Array(Schema.String),
   ttlSeconds: Schema.OptionFromNullOr(Schema.Number),
 });
-const ListedRecords = Schema.Struct({
-  status: Schema.Literal("listed"),
-  resources: Schema.Array(RecordWire),
-});
-const CreatedRecord = Schema.Struct({
+const FoundRecordSet = Schema.Union([Schema.Struct({ status: Schema.Literal("found"), resource: RecordSetWire }), Missing]);
+const CreatedRecordSet = Schema.Struct({
   status: Schema.Literal("ready"),
-  resource: RecordWire,
+  resource: RecordSetWire,
 });
-const UpdatedRecord = Schema.Union([Schema.Struct({ status: Schema.Literal("ready"), resource: RecordWire }), Missing]);
+const UpdatedRecordSet = Schema.Union([Schema.Struct({ status: Schema.Literal("ready"), resource: RecordSetWire }), Missing]);
 
-const toDnsRecord = (record: Schema.Schema.Type<typeof RecordWire>): DnsRecord => ({
-  id: record.id,
-  zone: record.zone,
-  name: record.name,
-  type: record.type,
-  value: record.value,
-  maybeTtlSeconds: record.ttlSeconds,
+const toDnsRecordSet = (recordSet: Schema.Schema.Type<typeof RecordSetWire>): DnsRecordSet => ({
+  id: recordSet.id,
+  zone: recordSet.zone,
+  name: recordSet.name,
+  type: recordSet.type,
+  values: recordSet.values,
+  maybeTtlSeconds: recordSet.ttlSeconds,
 });
 
 export class DomainHostImpl extends implementing(appGithubPagesModules.DomainHost).uses(appGithubPagesModules.JiveCli) implements IDomainHost {
@@ -60,47 +65,49 @@ export class DomainHostImpl extends implementing(appGithubPagesModules.DomainHos
     return Option.some(answer.resource);
   }
 
-  *listRecords(organization: string, zone: string): EffectGen<ReadonlyArray<DnsRecord>, string> {
+  *getRecordSet(organization: string, id: string): EffectGen<Option.Option<DnsRecordSet>, string> {
     const answer = yield* this.act({
       organization,
-      resource: RECORD_RESOURCE,
-      action: "list",
-      input: { parent: { zone } },
-      schema: ListedRecords,
+      resource: RECORD_SET_RESOURCE,
+      action: "get",
+      input: { id },
+      schema: FoundRecordSet,
       onCliError: (error) =>
-        `Cannot list DNS records for zone "${zone}" in ${organization}'s domain-host (${RECORD_RESOURCE} list requires the "read" permission on "*"): ${error}`,
+        `Cannot read DNS record set "${id}" in ${organization}'s domain-host (${RECORD_SET_RESOURCE} get requires the "read" permission on "${id}"): ${error}`,
     });
-    return answer.resources.map(toDnsRecord);
+    if (answer.status === "missing") return Option.none();
+    return Option.some(toDnsRecordSet(answer.resource));
   }
 
-  *createRecord(
+  *createRecordSet(
     organization: string,
-    spec: { readonly zone: string; readonly name: string; readonly type: string; readonly value: string },
-  ): EffectGen<DnsRecord, string> {
+    spec: { readonly zone: string; readonly name: string; readonly type: string; readonly values: ReadonlyArray<string> },
+  ): EffectGen<DnsRecordSet, string> {
+    const targetId = recordSetId(spec);
     const answer = yield* this.act({
       organization,
-      resource: RECORD_RESOURCE,
+      resource: RECORD_SET_RESOURCE,
       action: "create",
       input: { spec },
-      schema: CreatedRecord,
+      schema: CreatedRecordSet,
       onCliError: (error) =>
-        `Cannot create DNS ${spec.type} record "${spec.name}" -> "${spec.value}" in zone "${spec.zone}" (${RECORD_RESOURCE} create requires the "write" permission on "${spec.zone}"): ${error}`,
+        `Cannot create DNS ${spec.type} record set "${targetId}" -> [${spec.values.join(", ")}] (${RECORD_SET_RESOURCE} create requires the "write" permission on "${targetId}"): ${error}`,
     });
-    return toDnsRecord(answer.resource);
+    return toDnsRecordSet(answer.resource);
   }
 
-  *updateRecord(organization: string, input: { readonly id: string; readonly value: string }): EffectGen<DnsRecord, string> {
+  *updateRecordSet(organization: string, input: { readonly id: string; readonly values: ReadonlyArray<string> }): EffectGen<DnsRecordSet, string> {
     const answer = yield* this.act({
       organization,
-      resource: RECORD_RESOURCE,
+      resource: RECORD_SET_RESOURCE,
       action: "update",
-      input: { id: input.id, changes: { value: input.value } },
-      schema: UpdatedRecord,
+      input: { id: input.id, changes: { values: input.values } },
+      schema: UpdatedRecordSet,
       onCliError: (error) =>
-        `Cannot update DNS record "${input.id}" to "${input.value}" (${RECORD_RESOURCE} update requires the "write" permission on "${input.id}"): ${error}`,
+        `Cannot update DNS record set "${input.id}" to [${input.values.join(", ")}] (${RECORD_SET_RESOURCE} update requires the "write" permission on "${input.id}"): ${error}`,
     });
-    if (answer.status === "missing") return yield* Effect.fail(`DNS record "${input.id}" no longer exists in ${organization}'s domain-host`);
-    return toDnsRecord(answer.resource);
+    if (answer.status === "missing") return yield* Effect.fail(`DNS record set "${input.id}" no longer exists in ${organization}'s domain-host`);
+    return toDnsRecordSet(answer.resource);
   }
 
   /** Runs one action on `domain-host` and decodes what it answered, failing on refusal or an unexpected shape. */
