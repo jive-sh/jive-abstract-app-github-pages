@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { Option, Record, Schema, pipe } from "effect";
+import { PACKAGE_SCHEMA_FILE, renderPackageSchema } from "jive-abstract-library";
 import { jive } from "../../../package.json";
-import { PACKAGE_SCHEMA_FILE, renderPackageJsonSchema } from "../common/package-schema";
 import { PackageJsonSchema, crossFieldErrors } from "./manifest";
 import { scaffoldFiles } from "./scaffold";
 
@@ -87,6 +87,6 @@ test("a scaffolded package uses build:plan, omits jive.cicd, writes package.sche
   const pkg = scaffolded("package.json", Option.none());
   expect(pkg).not.toContain('"cicd"');
   expect(pkg).not.toContain("jive:cicd:get-config");
-  expect(scaffolded(PACKAGE_SCHEMA_FILE, Option.none())).toBe(renderPackageJsonSchema(PackageJsonSchema));
+  expect(scaffolded(PACKAGE_SCHEMA_FILE, Option.none())).toBe(renderPackageSchema(PackageJsonSchema));
   expect(scaffolded("README.md", Option.none())).not.toContain("GH_PAGES_DEPLOY_TOKEN");
 });

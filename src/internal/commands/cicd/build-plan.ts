@@ -10,7 +10,6 @@ export function computeBuildPlan(): BuildPlan {
   return {
     tasks: [{ id: BASE_BUILD_TARGET, runsOn: DEFAULT_RUNNER, requiredSecrets: [] }],
     ordering: "parallel",
-    assemble: { runsOn: DEFAULT_RUNNER, requiredSecrets: [] },
   };
 }
 

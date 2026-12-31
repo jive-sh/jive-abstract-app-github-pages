@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { Option, Schema } from "effect";
 import { BuildPlan, CicdSchema, UnifiedDeployPlan, type PipelineContext } from "jive-abstract-library";
+import { siteAuditPhase } from "./audit";
 import { computeBuildPlan } from "./build-plan";
 import { isEligibleForSiteDeploy, toUnifiedSiteDeployPlan } from "./deploy-plan";
 
@@ -26,9 +27,16 @@ describe("computeBuildPlan", () => {
     expect(encoded).toEqual({
       tasks: [{ id: "base", runsOn: "ubuntu-latest", requiredSecrets: [] }],
       ordering: "parallel",
-      assemble: { runsOn: "ubuntu-latest", requiredSecrets: [] },
     });
     expect(decodeBuildPlan(encoded)).toEqual(plan);
+  });
+});
+
+describe("siteAuditPhase", () => {
+  test("declares the github-pages-site audit phase with Always trigger", () => {
+    expect(siteAuditPhase.id).toBe("github-pages-site");
+    expect(siteAuditPhase.timingStep).toBe("audit:site");
+    expect(siteAuditPhase.trigger._tag).toBe("Always");
   });
 });
 

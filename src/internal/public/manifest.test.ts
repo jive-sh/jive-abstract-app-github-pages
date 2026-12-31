@@ -1,6 +1,11 @@
-import { describe, expect, test } from "bun:test";
-import { Option, Schema, Struct } from "effect";
-import { renderPackageJsonSchema } from "../common/package-schema";
+import { BunFileSystem } from "@effect/platform-bun";
+import { afterAll, describe, expect, test } from "bun:test";
+import { Effect, Option, Record, Schema, Struct, pipe, type FileSystem } from "effect";
+import { PACKAGE_SCHEMA_FILE, PACKAGE_SCHEMA_REF, auditPackageManifest, buildPackageManifest, renderPackageSchema } from "jive-abstract-library";
+import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { validateAppGithubPagesManifestIn } from "../modules/package/impl";
 import { AppGithubPagesSchema, PackageJsonSchema, crossFieldErrors, resolvedSiteDeployTarget, siteDeployTarget } from "./manifest";
 
 function legacyManifestWith(overrides: { readonly cicd: object; readonly site: object }) {
@@ -98,7 +103,7 @@ describe("schema", () => {
   });
 
   test("the JSON Schema describes domain as a hostname or null and forbids preview deployments", () => {
-    const rendered = renderPackageJsonSchema(PackageJsonSchema);
+    const rendered = renderPackageSchema(PackageJsonSchema);
     expect(rendered).toContain("The site's custom domain");
     expect(rendered).toContain('"type": "null"');
     const SchemaInspector = Schema.Struct({
@@ -136,6 +141,59 @@ describe("schema", () => {
 
   test("rejects cicd.deploy.previews: true at schema decode time", () => {
     expect(() => decode(withCicd(deploy({ main: ["Production"] }, true)))).toThrow();
+  });
+
+  test("rejects missing or mismatched $schema", () => {
+    const raw = planManifestWith();
+    expect(() => decode({ ...raw, $schema: "./other.schema.json" })).toThrow();
+    expect(() => decode(Record.remove(raw, "$schema"))).toThrow();
+  });
+});
+
+describe("buildPackageManifest and auditPackageManifest", () => {
+  const scratch = realpathSync(mkdtempSync(join(tmpdir(), "github-pages-manifest-")));
+  afterAll(() => rmSync(scratch, { recursive: true, force: true }));
+
+  const runFs = <A>(effect: Effect.Effect<A, string, FileSystem.FileSystem>) =>
+    Effect.runPromise(Effect.result(pipe(effect, Effect.provide(BunFileSystem.layer))));
+
+  test("buildPackageManifest generates package.schema.json and auditPackageManifest validates schema and preview keys", async () => {
+    const dir = mkdtempSync(join(scratch, "site-"));
+    const packageJsonPath = join(dir, "package.json");
+    const schemaPath = join(dir, PACKAGE_SCHEMA_FILE);
+    const validRaw = planManifestWith();
+    writeFileSync(packageJsonPath, `${JSON.stringify(validRaw, JSON.parse("null"), 2)}\n`);
+    const manifestInput = { rootDir: dir, schema: PackageJsonSchema, maybeJsonSchema: Option.none() };
+    const validate = validateAppGithubPagesManifestIn(dir);
+
+    const built = await runFs(buildPackageManifest(manifestInput, validate));
+    expect(built._tag).toBe("Success");
+    expect(readFileSync(schemaPath, "utf8")).toBe(renderPackageSchema(PackageJsonSchema));
+
+    const passed = await runFs(auditPackageManifest(manifestInput, validate));
+    expect(passed._tag).toBe("Success");
+
+    rmSync(schemaPath);
+    const missing = await runFs(auditPackageManifest(manifestInput, validate));
+    expect(missing._tag).toBe("Failure");
+    if (missing._tag === "Failure") expect(missing.failure).toContain(`${PACKAGE_SCHEMA_FILE} is missing`);
+
+    writeFileSync(schemaPath, "{}\n");
+    const stale = await runFs(auditPackageManifest(manifestInput, validate));
+    expect(stale._tag).toBe("Failure");
+    if (stale._tag === "Failure") expect(stale.failure).toContain(`${PACKAGE_SCHEMA_FILE} is out of date`);
+
+    writeFileSync(schemaPath, renderPackageSchema(PackageJsonSchema));
+    writeFileSync(packageJsonPath, `${JSON.stringify({ ...validRaw, $schema: "./other.schema.json" }, JSON.parse("null"), 2)}\n`);
+    const wrongRef = await runFs(auditPackageManifest(manifestInput, validate));
+    expect(wrongRef._tag).toBe("Failure");
+    if (wrongRef._tag === "Failure") expect(wrongRef.failure).toContain(`must declare "$schema": "${PACKAGE_SCHEMA_REF}"`);
+
+    const withPreview = { ...validRaw, jive: { "app-github-pages": { ...validRaw.jive["app-github-pages"], previews: true } } };
+    writeFileSync(packageJsonPath, `${JSON.stringify(withPreview, JSON.parse("null"), 2)}\n`);
+    const excessPreview = await runFs(auditPackageManifest(manifestInput, validate));
+    expect(excessPreview._tag).toBe("Failure");
+    if (excessPreview._tag === "Failure") expect(excessPreview.failure).toContain("previews");
   });
 });
 
