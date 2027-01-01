@@ -1,10 +1,12 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { Array as Arr, Option, Record, Schema, pipe } from "effect";
+import { Array as Arr, Effect, Option, Record, Schema, pipe } from "effect";
+import { encodeTemplate, renderTemplate, type TemplateFile } from "jive-abstract-abstraction";
 import { BuildPlan, DeployPlan, PACKAGE_SCHEMA_FILE, UnifiedDeployPlan, currentEnvironment, renderPackageSchema } from "jive-abstract-library";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, relative, resolve } from "node:path";
-import { JivePackageConfig, PackageJsonSchema } from "../src";
+import { dirname, join, relative, resolve, sep } from "node:path";
+import rootPackageJson from "../package.json";
+import { JivePackageConfig, PackageJsonSchema, crossFieldErrors } from "../src";
 import { gitBlobSha } from "../src/internal/common/git-blob";
 import { emptySite, fakeJiveOnPath, type FakeJiveOnPath } from "./fake-jive-on-path";
 
@@ -557,6 +559,98 @@ describe("audit, in the package create wrote", () => {
     expect(exitCode).toBe(1);
     expect(stderr).toContain("dist/.nojekyll is missing");
     expect(stderr).toContain('dist/CNAME names "stale.example.com", not jive.app-github-pages.domain "docs.example.com"');
+  });
+});
+
+describe("src/template", () => {
+  const templateDir = resolve(checkout, "src/template");
+  const renderedDir = join(scratch, "rendered-template");
+
+  const readTemplateTree = (directory: string): ReadonlyArray<TemplateFile> =>
+    readdirSync(directory, { recursive: true, withFileTypes: true })
+      .filter((entry) => entry.isFile())
+      .map((entry) => relative(directory, join(entry.parentPath, entry.name)).split(sep).join("/"))
+      .filter((path) => !path.split("/").includes("node_modules"))
+      .sort()
+      .map((path) => ({ path, contents: readFileSync(join(directory, path), "utf8") }));
+
+  test("sample package decodes cleanly against PackageJsonSchema with no cross-field errors", () => {
+    const templatePkg = readFileSync(join(templateDir, "package.json"), "utf8");
+    const decoded = Schema.decodeUnknownSync(Schema.fromJsonString(PackageJsonSchema))(templatePkg);
+    expect(decoded.name).toBe("example-app-github-pages");
+    expect(decoded.jive.cicd).toEqual(Option.none());
+    expect(decoded.jive["app-github-pages"]).toEqual({ domain: Option.none() });
+    expect(crossFieldErrors(decoded)).toEqual([]);
+  });
+
+  test("encodes with jive.abstract.replacements, renders cleanly, and passes build, plan, and audit", async () => {
+    const encoded = encodeTemplate({
+      files: readTemplateTree(templateDir),
+      replacements: rootPackageJson.jive.abstract.replacements,
+    });
+    expect(encoded.literalsNeverFound).toEqual([]);
+    expect(encoded.files.map((file) => file.path)).toEqual([
+      ".github/workflows/pipeline.yml.ejs",
+      ".gitignore.ejs",
+      "README.md.ejs",
+      "package.json.ejs",
+      "renovate.json.ejs",
+      "src/index.html.ejs",
+      "tsconfig.json.ejs",
+    ]);
+    for (const filePath of ["package.json.ejs", "src/index.html.ejs", "README.md.ejs"]) {
+      const maybeEncoded = Arr.findFirst(encoded.files, (file) => file.path === filePath);
+      expect(Option.getOrThrow(maybeEncoded).contents).toContain("<%= packageName %>");
+    }
+
+    const rendered = await Effect.runPromise(
+      renderTemplate({
+        files: encoded.files,
+        inputs: { packageName: "@acme/rendered-docs" },
+      }),
+    );
+    mkdirSync(renderedDir, { recursive: true });
+    for (const file of rendered) {
+      const destination = join(renderedDir, file.path);
+      mkdirSync(dirname(destination), { recursive: true });
+      writeFileSync(destination, file.contents);
+    }
+
+    const renderedPkg = readFileSync(join(renderedDir, "package.json"), "utf8");
+    const decoded = Schema.decodeUnknownSync(Schema.fromJsonString(PackageJsonSchema))(renderedPkg);
+    expect(decoded.name).toBe("@acme/rendered-docs");
+    expect(decoded.jive["app-github-pages"]).toEqual({ domain: Option.none() });
+    expect(crossFieldErrors(decoded)).toEqual([]);
+    expect(readFileSync(join(renderedDir, "src/index.html"), "utf8")).toContain("<title>@acme/rendered-docs</title>");
+    expect(readFileSync(join(renderedDir, "README.md"), "utf8")).toContain("# @acme/rendered-docs");
+    expect(renderedPkg).not.toContain("example-app-github-pages");
+
+    const installed = join(Bun.resolveSync("@types/bun/package.json", checkout), "../../..");
+    mkdirSync(join(renderedDir, "node_modules"));
+    const abstract = "jive-abstract-app-github-pages";
+    symlinkSync(checkout, join(renderedDir, "node_modules", abstract));
+    for (const name of readdirSync(installed).filter((each) => each !== abstract)) {
+      symlinkSync(join(installed, name), join(renderedDir, "node_modules", name));
+    }
+    expect((await run(["git", "init", "--quiet", "."], { cwd: renderedDir, env: {} })).exitCode).toBe(0);
+
+    const buildPlan = await run(["bun", cli, "cicd", "build-plan"], { cwd: renderedDir, env: {} });
+    expect({ exitCode: buildPlan.exitCode, stderr: buildPlan.exitCode === 0 ? "" : buildPlan.stderr }).toEqual({ exitCode: 0, stderr: "" });
+    expect(Schema.decodeUnknownSync(Schema.fromJsonString(BuildPlan), { onExcessProperty: "error" })(buildPlan.stdout)).toEqual({
+      tasks: [{ id: "base", runsOn: "ubuntu-latest", requiredSecrets: [] }],
+      ordering: "parallel",
+    });
+
+    const build = await run(["bun", cli, "cicd", "build"], { cwd: renderedDir, env: {} });
+    expect({ exitCode: build.exitCode, stderr: build.exitCode === 0 ? "" : build.stderr }).toEqual({ exitCode: 0, stderr: "" });
+    expect(existsSync(join(renderedDir, "dist", "index.html"))).toBe(true);
+    expect(readFileSync(join(renderedDir, "dist", ".nojekyll"), "utf8")).toBe("");
+    expect(existsSync(join(renderedDir, "dist", "CNAME"))).toBe(false);
+    expect(readFileSync(join(renderedDir, PACKAGE_SCHEMA_FILE), "utf8")).toBe(renderPackageSchema(PackageJsonSchema));
+
+    const audit = await run(["bun", cli, "cicd", "audit"], { cwd: renderedDir, env: {} });
+    expect({ exitCode: audit.exitCode, stderr: audit.exitCode === 0 ? "" : audit.stderr }).toEqual({ exitCode: 0, stderr: "" });
+    expect(audit.stderr).toContain("dist is ready to publish");
   });
 });
 

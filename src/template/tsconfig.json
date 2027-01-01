@@ -1,0 +1,6 @@
+{
+  "extends": "jive-abstract-app-github-pages/tsconfig.json",
+  "compilerOptions": {
+    "lib": ["ESNext", "DOM", "DOM.Iterable"]
+  }
+}
