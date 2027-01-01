@@ -109,7 +109,7 @@ Versions before 0.4.0 checked only the built site.
 | `audit`            | Validates `package.json` (strict schema, excess-key check, and cross-field rules), verifies `"$schema": "./package.schema.json"` and that `package.schema.json` exists and matches the current generated schema, runs `jive-abstract-library`'s affected-graph audit (type-check, affected tests, lint, format-check, `renovate.json`; pass `--all` or set `JIVE_AUDIT_FULL=1` for a full run), and runs the `github-pages-site` audit phase checking that `dist/` has `index.html`, `.nojekyll`, and a `CNAME` exactly when `domain` is set, naming it. |
 | `deploy:plan`      | In unified plan mode (`JIVE_DEPLOY_ENVIRONMENT` unset), inspects `JIVE_PIPELINE_CONTEXT` and prints a `UnifiedDeployPlan`: on `main` `COMMIT` or `DIRECT_WORKFLOW_RUN` events, plans a `Production` deploy with `requiredSecrets: []` to where the site is served (`https://<domain>/` once the domain answers over https with a valid certificate, `http://<domain>/` before, or `https://<owner>.github.io/<repository>/` without a domain); on pull requests or other branches, prints `{"tasks":[],"ordering":"sequential"}`. When `JIVE_DEPLOY_ENVIRONMENT` is set (legacy fallback), prints `{"deploy":true,"url":…}` for the configured environment. |
 | `upload-artifacts` | Nothing; the pipeline's artifact already carries `dist/`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| `deploy`           | Checks the site again and verifies `dist/` holds only regular files and folders (no symlinks or `.git` metadata), within the static-site-host provider's limits. Then publishes it through the repository's Jive organization (see [Who publishes the site](#who-publishes-the-site)): reads what the site serves, stages only the files it doesn't, publishes the whole site in one commit on the head it read, asks every 5 seconds whether GitHub Pages serves it (failing when its build fails or after 10 minutes), and — when `domain` is configured — reconciles the custom domain's DNS through `domain-host` (walking suffixes via `domain-host.zone get`, then using hostname+type-scoped `domain-host.recordSet` `get`/`create`/`update` on `<zone>/<relativeName>/<type>` to keep a subdomain `CNAME` pointing to `<owner>.github.io`, or validating `<zone>/@/cname`, `<zone>/@/a`, and `<zone>/@/aaaa` for an existing GitHub Pages apex configuration), failing non-zero on conflicts, refusals, or unconfigured apex domains. |
+| `deploy`           | Checks the site again and verifies `dist/` holds only regular files and folders (no symlinks or `.git` metadata), within the static-site-host provider's limits. Then publishes it through the repository's Jive organization (see [Who publishes the site](#who-publishes-the-site)): reads what the site serves, stages only the files it doesn't, publishes the whole site in one commit on the head it read, asks every 5 seconds whether GitHub Pages serves it (failing when its build fails or after 10 minutes), and — when `domain` is configured — reconciles the custom domain's DNS through `domain-host` (walking suffixes via `domain-host.zone get`, then using hostname+type-scoped `domain-host.record-set` `get`/`create`/`update` on `<zone>/<relativeName>/<type>` to keep a subdomain `CNAME` pointing to `<owner>.github.io`, or validating `<zone>/@/cname`, `<zone>/@/a`, and `<zone>/@/aaaa` for an existing GitHub Pages apex configuration), failing non-zero on conflicts, refusals, or unconfigured apex domains. |
 
 ## Who publishes the site
 
@@ -126,20 +126,24 @@ step. It runs the job's own `jive` when one is on `PATH`, and otherwise `bun x @
 pipeline's telemetry does. The command line signs in as the job with its GitHub Actions ID token, finds the
 organization's server and the connection bound to the repository, and prints the connector's answer. `<owner>` is
 the repository's GitHub owner in lowercase, `jive-sh` for `jive-sh/docs`, and the site is `<owner>/<repository>`.
+The CLI and the organization's connector catalog must support the generated command names. The provider and
+wire names stay `publishedFiles`, `stageFiles` and `recordSet`. JSON fields such as `expectedHeadSha` also keep
+their original spelling.
+
 The deploy:
 
 1. names each file of `dist/` by its path and its git blob SHA-1 (of `blob <byte length>\0` and its bytes);
-2. runs `publishedFiles`: the commit `gh-pages` is at, `null` before the first deploy, and each file it holds;
-3. runs `stageFiles` for each file whose contents `gh-pages` doesn't hold, the same contents once. Each call carries
+2. runs `published-files` to read the current `gh-pages` commit (`null` before the first deploy) and its files;
+3. runs `stage-files` for each file whose contents `gh-pages` doesn't hold, the same contents once. Each call carries
    at most 100 files and 2 MiB of contents (`siteFileLimits`), as base64, well under the 5 MiB a Convex function in
    Node.js takes ([Convex's limits](https://docs.convex.dev/production/state/limits)). The deploy checks each file's
    blob the connector answers against the bytes it sent;
 4. runs `publish` with every file of the site (`{ files: [{ path, sha }], message, expectedHeadSha }`), where
-   `expectedHeadSha` is what `publishedFiles` read. The connector commits exactly those files on that head, so a deploy
+   `expectedHeadSha` is what `published-files` read. The connector commits exactly those files on that head, so a deploy
    that ran meanwhile is never overwritten, and answers the new commit;
 5. runs `publication` with that commit until GitHub Pages serves it or its build fails;
 6. when `domain` is set, reconciles DNS through `domain-host` (`domain-host.zone get` suffix-walking to find the owning
-   zone under a least-privilege grant, then hostname+type-scoped `domain-host.recordSet get`/`create`/`update` on
+   zone under a least-privilege grant, then hostname+type-scoped `domain-host.record-set get`/`create`/`update` on
    `<zone>/<relativeName>/<type>` to keep a subdomain `CNAME` pointing `<domain> -> <owner>.github.io`, or verifying an
    existing GitHub Pages apex configuration via `<zone>/@/cname`, `<zone>/@/a`, and `<zone>/@/aaaa`).
 
@@ -261,10 +265,10 @@ packages still using the legacy `jive.cicd` block must keep `cicd.deploy.preview
   enforces CNAME conflict safety server-side.
 - **Apex custom domains require pre-configured DNS records.** For subdomains (`relativeName !== "@"`, e.g.
   `docs.example.com`), deploy automatically creates or updates the `CNAME` record set pointing to `<owner>.github.io`
-  via `domain-host.recordSet`, failing hard on conflicts or refusals. For apex domains (`relativeName === "@"`), GitHub
+  via `domain-host.record-set`, failing hard on conflicts or refusals. For apex domains (`relativeName === "@"`), GitHub
   Pages requires the 4 GitHub Pages `A` records (`185.199.108.153`, `185.199.109.153`, `185.199.110.153`,
   `185.199.111.153`, optionally paired with GitHub Pages' 4 `AAAA` records) or provider CNAME flattening to
-  `<owner>.github.io`; deploy checks `<zone>/@/cname`, `<zone>/@/a`, and `<zone>/@/aaaa` via `domain-host.recordSet get`,
+  `<owner>.github.io`; deploy checks `<zone>/@/cname`, `<zone>/@/a`, and `<zone>/@/aaaa` via `domain-host.record-set get`,
   accepts an existing valid apex configuration without mutating DNS, and fails hard with an actionable message otherwise
   rather than writing an RFC-invalid apex `CNAME`.
 - **No previews.** A repository has one Pages site and no request router, so pull requests do not deploy previews
@@ -290,12 +294,12 @@ or any Jive server:
   - the manifest's rules, the site URLs, and the scaffold, whose `package.json` passes every rule and needs no secret;
   - the site's build of a real folder, with a fake build script: the `CNAME` it writes, replaces or removes, `files`
     rejecting symbolic links and `.git` metadata, and each file's blob SHA-1 checked against `git hash-object`;
-  - `JiveCliImpl` running a real process: a `jive` on `PATH` recording its arguments and input file, its refusals and
-    output that isn't JSON, and `bun x @jive-sh/jive` for a job without one;
+  - the full argument list and JSON input for all four site operations and all four DNS operations, with a mock
+    process for both `jive` on `PATH` and `bun x @jive-sh/jive`, including the one-time Bun version check;
   - `StaticSiteHostImpl` against a recording of the command line: each action's input, a `null` head, each answer's
     shape, a site the host has no record of, and staged blobs that don't match their bytes;
   - `DomainHostImpl` against a recording of the command line: `recordSetId` formatting, `domain-host.zone get`, and
-    `domain-host.recordSet` `get`/`create`/`update`, TTL decoding, missing record sets, permission refusals naming the
+    `domain-host.record-set` `get`/`create`/`update`, TTL decoding, missing record sets, permission refusals naming the
     exact `<zone>/<relativeName>/<type>` scope, and unexpected shapes;
   - `DeployerImpl` against fake modules and a test clock: deploys without custom domains (making zero `domain-host`
     calls), staging only changed contents once each, batching by count and by bytes, limits, failed builds and timeouts,

@@ -321,7 +321,7 @@ describe("deploy without custom domain", () => {
   }
 
   test("a refusal reading the site is the deploy's failure, and nothing is staged", function* () {
-    const refusal = 'jive org jive-sh on static-site-host.site publishedFiles exited with code 1: repository:1000 has no grant of "publish"';
+    const refusal = 'jive org jive-sh on static-site-host.site published-files exited with code 1: repository:1000 has no grant of "publish"';
     const { result, calls } = yield* deployWith({ ...FIRST_DEPLOY, published: Result.fail(refusal) });
     expect(result).toEqual(Result.fail(refusal));
     expect(methods(calls)).toEqual(["check", "blobs", "publishedFiles"]);

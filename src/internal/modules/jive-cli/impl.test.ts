@@ -1,22 +1,24 @@
 import { describe, expect, test } from "bun:test";
 import { BunFileSystem } from "@effect/platform-bun";
-import { Effect, Layer, Option, Result, pipe } from "effect";
+import { Array as Arr, Effect, Layer, Option, Result, Schema, pipe } from "effect";
 import { effunct, type EffectGen } from "effective-modules";
 import { OSPlatformImpl, type ProcessResult, type SpawnProcessInput } from "jive-abstract-library";
+import { readFileSync } from "node:fs";
+import { gitBlobSha } from "../../common/git-blob";
+import { DomainHostImpl } from "../domain-host/impl";
 import { AppGithubPagesModules, appGithubPagesModules } from "../index";
+import { StaticSiteHostImpl } from "../static-site-host/impl";
 import { JIVE_CLI_PACKAGE, JIVE_CLI_TIMEOUT_MS, JiveCliImpl } from "./impl";
 import type { OrganizationAction } from "./interface";
 
-/** JiveCliImpl for a job without a `jive` of its own: the CLI package it runs through `bun x`, and what it makes of each answer. */
+const action: OrganizationAction = { organization: "jive-sh", resource: "static-site-host.site", action: "published-files", input: { id: "jive-sh/docs" } };
 
-const action: OrganizationAction = { organization: "jive-sh", resource: "static-site-host.site", action: "publishedFiles", input: { id: "jive-sh/docs" } };
-
-const run = (layer: Layer.Layer<AppGithubPagesModules.JiveCli>, asked: OrganizationAction = action) =>
+const run = (layer: Layer.Layer<AppGithubPagesModules.JiveCli>) =>
   Effect.runPromise(
     pipe(
       Effect.result(
         effunct(function* (): EffectGen<unknown, string, AppGithubPagesModules.JiveCli> {
-          return yield* (yield* appGithubPagesModules.JiveCli).on(asked);
+          return yield* (yield* appGithubPagesModules.JiveCli).on(action);
         })(),
       ),
       Effect.provide(layer),
@@ -30,7 +32,8 @@ const platform = (maybeJive: Option.Option<string>, answer: (input: SpawnProcess
     JiveCliImpl.Layer,
     Layer.provide(
       OSPlatformImpl.mockLayer({
-        *findExecutable(): EffectGen<Option.Option<string>> {
+        *findExecutable(command: string): EffectGen<Option.Option<string>> {
+          expect(command).toBe("jive");
           return maybeJive;
         },
         *spawnProcess(input: SpawnProcessInput): EffectGen<ProcessResult, string> {
@@ -50,36 +53,81 @@ const isVersion = ({ args }: SpawnProcessInput) => args.includes("--version");
 /** OSPlatform as a job without `jive` on PATH has it: `--version` answers the CLI version, any action answers `answer`. */
 const withoutJive = (answer: ProcessResult) => platform(Option.none(), (input) => (isVersion(input) ? VERSION : answer));
 
-/** What the abstract ran, without the temporary input file's path. */
+const inputFile = expect.stringMatching(/^@.+[\\/]input\.json$/);
 const ran = (spawned: ReadonlyArray<SpawnProcessInput>) =>
-  spawned.map(({ command, args, maybeTimeoutMs, stdout, stderr }) => ({ command, args: args.slice(0, 8), maybeTimeoutMs, stdout, stderr }));
+  spawned.map(({ command, args, maybeTimeoutMs, stdout, stderr }) => ({ command, args, maybeTimeoutMs, stdout, stderr }));
+
+const decodeInput = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
+
+test.each([
+  { command: "/usr/local/bin/jive", maybeJive: Option.some("/usr/local/bin/jive"), prefix: [] },
+  { command: "bun", maybeJive: Option.none<string>(), prefix: ["x", "@jive-sh/jive"] },
+])("passes the exact site and DNS arguments and input files through $command", async ({ command, maybeJive, prefix }) => {
+  const site = { organization: "jive-sh", site: "jive-sh/docs" };
+  const id = site.site;
+  const bytes = new TextEncoder().encode("docs");
+  const path = "index.html";
+  const files = [{ path, sha: gitBlobSha(bytes) }];
+  const revision = "d".repeat(40);
+  const spec = { zone: "jive.sh", name: "docs", type: "CNAME", values: ["jive-sh.github.io"] };
+  const record = { ...spec, id: "jive.sh/docs/cname", ttlSeconds: 300 };
+  const ready = { status: "ready", resource: record };
+  const empty = { status: "found", headSha: JSON.parse("null"), files: [] };
+  const staged = { status: "staged", files };
+  const operations = [
+    { resource: "static-site-host.site", action: "published-files", input: { id }, answer: empty },
+    { resource: "static-site-host.site", action: "stage-files", input: { id, files: [{ path, contentBase64: "ZG9jcw==" }] }, answer: staged },
+    {
+      resource: "static-site-host.site",
+      action: "publish",
+      input: { id, files, message: "Deploy", expectedHeadSha: JSON.parse("null") },
+      answer: { status: "published", revision },
+    },
+    { resource: "static-site-host.site", action: "publication", input: { id, revision }, answer: { status: "served" } },
+    { resource: "domain-host.zone", action: "get", input: { id: "jive.sh" }, answer: { status: "missing" } },
+    { resource: "domain-host.record-set", action: "get", input: { id: record.id }, answer: { status: "missing" } },
+    { resource: "domain-host.record-set", action: "create", input: { spec }, answer: ready },
+    { resource: "domain-host.record-set", action: "update", input: { id: record.id, changes: { values: spec.values } }, answer: ready },
+  ];
+  const inputs: Array<unknown> = [];
+  const { layer, spawned } = platform(maybeJive, (request) => {
+    if (isVersion(request)) return VERSION;
+    const { answer } = Option.getOrThrow(Arr.get(operations, inputs.length));
+    const file = Option.getOrThrow(Arr.last(request.args));
+    inputs.push(decodeInput(readFileSync(file.slice(1), "utf8")));
+    return { exitCode: 0, stdout: JSON.stringify(answer), stderr: "Resolving dependencies\n" };
+  });
+  await Effect.runPromise(
+    pipe(
+      effunct(function* (): EffectGen<void, string, AppGithubPagesModules.StaticSiteHost | AppGithubPagesModules.DomainHost> {
+        const sites = yield* appGithubPagesModules.StaticSiteHost;
+        const dns = yield* appGithubPagesModules.DomainHost;
+        const { maybeHead } = yield* sites.publishedFiles(site);
+        yield* sites.stageFiles(site, [{ path, bytes }]);
+        const published = yield* sites.publish(site, { files, message: "Deploy", maybeExpectedHead: maybeHead });
+        yield* sites.publication(site, published);
+        yield* dns.getZone(site.organization, spec.zone);
+        yield* dns.getRecordSet(site.organization, record.id);
+        yield* dns.createRecordSet(site.organization, spec);
+        yield* dns.updateRecordSet(site.organization, { id: record.id, values: spec.values });
+      })(),
+      Effect.provide(pipe(Layer.mergeAll(StaticSiteHostImpl.Layer, DomainHostImpl.Layer), Layer.provide(layer))),
+    ),
+  );
+  const processOptions = { command, maybeTimeoutMs: Option.some(JIVE_CLI_TIMEOUT_MS), stdout: "pipe", stderr: "pipe" } as const;
+  expect(ran(spawned)).toEqual([
+    ...(Option.isNone(maybeJive) ? [{ ...processOptions, args: [...prefix, "--version"] }] : []),
+    ...operations.map(({ resource, action }) => ({
+      ...processOptions,
+      args: [...prefix, "org", "jive-sh", "on", resource, action, "--input", inputFile],
+    })),
+  ]);
+  expect(inputs).toEqual(operations.map(({ input }) => input));
+});
 
 describe("a job without a jive of its own", () => {
   test("uses unpinned @jive-sh/jive so deploy jobs track current CLI and organization protocol changes", () => {
     expect(JIVE_CLI_PACKAGE).toBe("@jive-sh/jive");
-  });
-
-  test(`installs ${JIVE_CLI_PACKAGE} through bun x once, then runs each action through it for at most ten minutes`, async () => {
-    const { layer, spawned } = withoutJive({ exitCode: 0, stdout: '{"status":"served"}\n', stderr: "Resolving dependencies\n" });
-    const twice = Effect.runPromise(
-      pipe(
-        effunct(function* (): EffectGen<ReadonlyArray<unknown>, string, AppGithubPagesModules.JiveCli> {
-          const jive = yield* appGithubPagesModules.JiveCli;
-          return [
-            yield* jive.on({ ...action, action: "stageFiles", input: {} }),
-            yield* jive.on({ ...action, action: "publication", input: { revision: "r" } }),
-          ];
-        })(),
-        Effect.provide(layer),
-      ),
-    );
-    expect(await twice).toEqual([{ status: "served" }, { status: "served" }]);
-    const viaBunX = { command: "bun", maybeTimeoutMs: Option.some(JIVE_CLI_TIMEOUT_MS), stdout: "pipe", stderr: "pipe" } as const;
-    expect(ran(spawned)).toEqual([
-      { ...viaBunX, args: ["x", JIVE_CLI_PACKAGE, "--version"] },
-      { ...viaBunX, args: ["x", JIVE_CLI_PACKAGE, "org", "jive-sh", "on", "static-site-host.site", "stageFiles", "--input"] },
-      { ...viaBunX, args: ["x", JIVE_CLI_PACKAGE, "org", "jive-sh", "on", "static-site-host.site", "publication", "--input"] },
-    ]);
   });
 
   test(`fails before any action, quoting stderr, when bun x cannot install ${JIVE_CLI_PACKAGE}`, async () => {
@@ -113,16 +161,6 @@ describe("a job without a jive of its own", () => {
       failure: `exited with code 1: …${"x".repeat(1990)}the reason`,
     },
   ])("fails, naming the action, when it $name", async ({ answer, failure }) => {
-    expect(await run(withoutJive(answer).layer)).toEqual(Result.fail(`jive org jive-sh on static-site-host.site publishedFiles ${failure}`));
-  });
-});
-
-describe("a job with a jive of its own", () => {
-  test("runs each action through it, without installing the CLI via bun x", async () => {
-    const { layer, spawned } = platform(Option.some("/usr/local/bin/jive"), () => ({ exitCode: 0, stdout: '{"files":[]}', stderr: "" }));
-    expect(await run(layer)).toEqual(Result.succeed({ files: [] }));
-    expect(spawned.map(({ command, args }) => ({ command, args: args.slice(0, 6) }))).toEqual([
-      { command: "/usr/local/bin/jive", args: ["org", "jive-sh", "on", "static-site-host.site", "publishedFiles", "--input"] },
-    ]);
+    expect(await run(withoutJive(answer).layer)).toEqual(Result.fail(`jive org jive-sh on static-site-host.site published-files ${failure}`));
   });
 });

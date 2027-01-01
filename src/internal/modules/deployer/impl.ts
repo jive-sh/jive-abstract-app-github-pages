@@ -162,11 +162,11 @@ export class DeployerImpl
 
   /**
    * Reconciles DNS for a custom GitHub Pages domain through `domain-host`:
-   * - For subdomains (`relativeName !== "@"`), reads `<zone>/<relativeName>/cname` via `domain-host.recordSet get` and
+   * - For subdomains (`relativeName !== "@"`), reads `<zone>/<relativeName>/cname` via `domain-host.record-set get` and
    *   idempotently creates or updates `CNAME <relativeName> -> <owner>.github.io` (the connector enforces CNAME conflict
    *   safety server-side), failing hard on missing zones, conflicts, or permission refusals.
    * - For apex domains (`relativeName === "@"`), reads `<zone>/@/cname`, `<zone>/@/a`, and `<zone>/@/aaaa` via
-   *   `domain-host.recordSet get`, accepts an existing valid GitHub Pages apex setup (a flattened apex `CNAME` to
+   *   `domain-host.record-set get`, accepts an existing valid GitHub Pages apex setup (a flattened apex `CNAME` to
    *   `<owner>.github.io` with no `A`/`AAAA`, or the 4 GitHub Pages `A` records optionally with the 4 `AAAA` records
    *   and no `CNAME`) without mutating DNS, and fails hard with an actionable message otherwise rather than writing an
    *   invalid apex `CNAME`.
