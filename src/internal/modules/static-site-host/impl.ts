@@ -33,7 +33,7 @@ const base64Of = (bytes: Uint8Array): string => Buffer.from(bytes).toString("bas
 
 export class StaticSiteHostImpl extends implementing(appGithubPagesModules.StaticSiteHost).uses(appGithubPagesModules.JiveCli) implements IStaticSiteHost {
   *publishedFiles(site: SiteAddress): EffectGen<{ readonly maybeHead: Option.Option<string>; readonly files: ReadonlyArray<SiteBlob> }, string> {
-    const answer = yield* this.act({ site, action: "publishedFiles", input: {}, schema: PublishedFiles });
+    const answer = yield* this.act({ site, action: "published-files", input: {}, schema: PublishedFiles });
     if (answer.status === "missing") return yield* Effect.fail(missingSite(site));
     return { maybeHead: answer.headSha, files: answer.files };
   }
@@ -41,7 +41,7 @@ export class StaticSiteHostImpl extends implementing(appGithubPagesModules.Stati
   *stageFiles(site: SiteAddress, files: ReadonlyArray<{ readonly path: string; readonly bytes: Uint8Array }>): EffectGen<void, string> {
     const answer = yield* this.act({
       site,
-      action: "stageFiles",
+      action: "stage-files",
       input: { files: files.map(({ path, bytes }) => ({ path, contentBase64: base64Of(bytes) })) },
       schema: Staged,
     });

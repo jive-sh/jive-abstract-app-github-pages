@@ -235,14 +235,20 @@ describe("hooks", () => {
         .map((entry) => relative(dist, join(entry.parentPath, entry.name)))
         .sort()
         .map((path) => ({ path, sha: gitBlobSha(readFileSync(join(dist, path))) }));
-    const actions = () => fake.read().calls.map(({ args }) => args.slice(0, 5).join(" "));
+    const commands = () => fake.read().calls.map(({ args }) => args);
+    const inputOf = (index: number) => Option.getOrThrow(Arr.get(fake.read().calls, index)).input;
+    const on = (resource: string) => (action: string) => ["org", "jive-sh", "on", resource, action, "--input", expect.stringMatching(/^@.+[\\/]input\.json$/)];
+    const site = on("static-site-host.site");
+    const zone = on("domain-host.zone");
+    const recordSet = on("domain-host.record-set");
+    const firstDeploy = [site("published-files"), site("stage-files"), site("publish"), site("publication")];
+    const unchangedDeploy = [site("published-files"), site("publish"), site("publication")];
 
     test("publishes the whole built site through jive org <owner> on static-site-host.site, and never prints the request token", async () => {
       const { exitCode, stdout, stderr } = await deploy();
       expect({ exitCode, stderr: exitCode === 0 ? "" : stderr }).toEqual({ exitCode: 0, stderr: "" });
-      const site = "org jive-sh on static-site-host.site";
-      expect(actions()).toEqual([`${site} publishedFiles`, `${site} stageFiles`, `${site} publish`, `${site} publication`]);
-      const inputOf = (index: number) => Option.getOrThrow(Arr.get(fake.read().calls, index)).input;
+      expect(commands()).toEqual(firstDeploy);
+      expect(inputOf(0)).toEqual({ id: "jive-sh/github-pages-fixture" });
       expect(inputOf(1)).toMatchObject({ id: "jive-sh/github-pages-fixture" });
       expect(inputOf(2)).toEqual({
         id: "jive-sh/github-pages-fixture",
@@ -250,6 +256,7 @@ describe("hooks", () => {
         message: `Deploy jive-sh/github-pages-fixture@${context.sourceCommitSha} to Production`,
         expectedHeadSha: JSON.parse("null"),
       });
+      expect(inputOf(3)).toEqual({ id: "jive-sh/github-pages-fixture", revision: Option.getOrThrow(fake.read().headSha) });
       expect(fake.read().files).toEqual(builtBlobs());
       expect(stdout + stderr).not.toContain("request-token");
     });
@@ -259,16 +266,19 @@ describe("hooks", () => {
       const head = Option.getOrThrow(fake.read().headSha);
       fake.write({ ...fake.read(), calls: [] });
       expect((await deploy()).exitCode).toBe(0);
-      expect(actions().map((action) => action.split(" ").slice(-1).join(""))).toEqual(["publishedFiles", "publish", "publication"]);
-      expect(Option.getOrThrow(Arr.get(fake.read().calls, 1)).input).toMatchObject({ expectedHeadSha: head });
+      expect(commands()).toEqual(unchangedDeploy);
+      expect(inputOf(1)).toMatchObject({ expectedHeadSha: head });
     });
 
     test("a refusal of the organization's is the deploy's failure, quoted, and nothing more is asked", async () => {
-      fake.write({ ...emptySite, refusals: { publishedFiles: 'Error: repository:1000 has no grant of "publish" on the site "jive-sh/github-pages-fixture"' } });
+      fake.write({
+        ...emptySite,
+        refusals: { "published-files": 'Error: repository:1000 has no grant of "publish" on the site "jive-sh/github-pages-fixture"' },
+      });
       const { exitCode, stderr } = await deploy();
       expect(exitCode).toBe(1);
-      expect(stderr).toContain('jive org jive-sh on static-site-host.site publishedFiles exited with code 1: Error: repository:1000 has no grant of "publish"');
-      expect(actions()).toEqual(["org jive-sh on static-site-host.site publishedFiles"]);
+      expect(stderr).toContain('jive org jive-sh on static-site-host.site published-files exited with code 1: Error: repository:1000 has no grant of "publish"');
+      expect(commands()).toEqual([site("published-files")]);
     });
 
     test("a failed GitHub Pages build fails the deploy with GitHub's reason", async () => {
@@ -286,7 +296,7 @@ describe("hooks", () => {
       try {
         const rebuilt = await hook("jive:cicd:build");
         expect({ exitCode: rebuilt.exitCode, stderr: rebuilt.exitCode === 0 ? "" : rebuilt.stderr }).toEqual({ exitCode: 0, stderr: "" });
-        const site = "org jive-sh on static-site-host.site";
+        const dnsReads = [zone("get"), zone("get"), recordSet("get")];
 
         const initialRecordSet = {
           id: "jive.sh/docs/cname",
@@ -304,15 +314,12 @@ describe("hooks", () => {
         });
         const firstProd = await deploy();
         expect({ exitCode: firstProd.exitCode, stderr: firstProd.exitCode === 0 ? "" : firstProd.stderr }).toEqual({ exitCode: 0, stderr: "" });
-        expect(actions()).toEqual([
-          `${site} publishedFiles`,
-          `${site} stageFiles`,
-          `${site} publish`,
-          `${site} publication`,
-          "org jive-sh on domain-host.zone get",
-          "org jive-sh on domain-host.zone get",
-          "org jive-sh on domain-host.recordSet get",
-          "org jive-sh on domain-host.recordSet update",
+        expect(commands()).toEqual([...firstDeploy, ...dnsReads, recordSet("update")]);
+        expect(fake.read().calls.slice(firstDeploy.length).map(({ input }) => input)).toEqual([
+          { id: "docs.jive.sh" },
+          { id: "jive.sh" },
+          { id: initialRecordSet.id },
+          { id: initialRecordSet.id, changes: { values: ["jive-sh.github.io"] } },
         ]);
         expect(fake.read().recordSets).toEqual([
           { id: "jive.sh/docs/cname", zone: "jive.sh", name: "docs", type: "CNAME", values: ["jive-sh.github.io"], ttlSeconds: Option.none() },
@@ -322,24 +329,20 @@ describe("hooks", () => {
         fake.write({ ...fake.read(), calls: [] });
         const secondProd = await deploy();
         expect({ exitCode: secondProd.exitCode, stderr: secondProd.exitCode === 0 ? "" : secondProd.stderr }).toEqual({ exitCode: 0, stderr: "" });
-        expect(actions()).toEqual([
-          `${site} publishedFiles`,
-          `${site} publish`,
-          `${site} publication`,
-          "org jive-sh on domain-host.zone get",
-          "org jive-sh on domain-host.zone get",
-          "org jive-sh on domain-host.recordSet get",
-        ]);
+        expect(commands()).toEqual([...unchangedDeploy, ...dnsReads]);
 
-        // Refusal on domain-host.recordSet create fails CI hard (exitCode 1).
         fake.write({
           ...emptySite,
           zones: [{ id: "jive.sh", name: "jive.sh", nameServers: ["ns1.cloudflare.com"] }],
-          refusals: { "domain-host.recordSet:create": 'Error: repository:1444982662 has no grant of "write" on the recordSet "jive.sh/docs/cname"' },
+          refusals: { "domain-host.record-set:create": 'Error: repository:1444982662 has no grant of "write" on the recordSet "jive.sh/docs/cname"' },
         });
         const refusedDns = await deploy();
         expect(refusedDns.exitCode).toBe(1);
-        expect(refusedDns.stderr).toContain('domain-host.recordSet create requires the "write" permission on "jive.sh/docs/cname"');
+        expect(refusedDns.stderr).toContain('domain-host.record-set create requires the "write" permission on "jive.sh/docs/cname"');
+        expect(commands()).toEqual([...firstDeploy, ...dnsReads, recordSet("create")]);
+        expect(inputOf(firstDeploy.length + dnsReads.length)).toEqual({
+          spec: { zone: "jive.sh", name: "docs", type: "CNAME", values: ["jive-sh.github.io"] },
+        });
       } finally {
         writeFileSync(fixturePkgPath, originalPkg);
         rmSync(join(dist, "CNAME"), { force: true });

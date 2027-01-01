@@ -5,7 +5,7 @@ import { gitBlobSha } from "../../common/git-blob";
 import { AppGithubPagesModules, appGithubPagesModules } from "../index";
 import { JiveCliImpl } from "../jive-cli/impl";
 import type { OrganizationAction } from "../jive-cli/interface";
-import { SITE_RESOURCE, StaticSiteHostImpl } from "./impl";
+import { StaticSiteHostImpl } from "./impl";
 import type { IStaticSiteHost } from "./interface";
 
 /** StaticSiteHostImpl against a recording of Jive's command line: what it asks the organization, and how it reads each answer. */
@@ -43,7 +43,7 @@ function host<A>(answers: ReadonlyArray<unknown>, use: (host: IStaticSiteHost) =
 }
 const on = (action: string, input: object): OrganizationAction => ({
   organization: "jive-sh",
-  resource: SITE_RESOURCE,
+  resource: "static-site-host.site",
   action,
   input: { id: "jive-sh/docs", ...input },
 });
@@ -54,7 +54,7 @@ describe("publishedFiles", () => {
     const files = [{ path: "index.html", sha: gitBlobSha(index) }];
     const { result, asked } = await host([{ status: "found", headSha: "c".repeat(40), files }], (sites) => sites.publishedFiles(site));
     expect(result).toEqual(expect.objectContaining({ _tag: "Success", success: { maybeHead: Option.some("c".repeat(40)), files } }));
-    expect(asked).toEqual([on("publishedFiles", {})]);
+    expect(asked).toEqual([on("published-files", {})]);
     const first = await host([{ status: "found", headSha: JSON.parse("null"), files: [] }], (sites) => sites.publishedFiles(site));
     expect(first.result).toEqual(expect.objectContaining({ _tag: "Success", success: { maybeHead: Option.none(), files: [] } }));
   });
@@ -67,7 +67,7 @@ describe("publishedFiles", () => {
     expect((await host([{ status: "found", headSha: 7 }], (sites) => sites.publishedFiles(site))).result).toEqual(
       expect.objectContaining({
         _tag: "Failure",
-        failure: expect.stringContaining("static-site-host.site publishedFiles answered in a shape this abstract doesn't read"),
+        failure: expect.stringContaining("static-site-host.site published-files answered in a shape this abstract doesn't read"),
       }),
     );
   });
@@ -84,7 +84,7 @@ describe("stageFiles", () => {
     const { result, asked } = await host([{ status: "staged", files: blobs }], (sites) => sites.stageFiles(site, files));
     expect(result._tag).toBe("Success");
     expect(asked).toEqual([
-      on("stageFiles", {
+      on("stage-files", {
         files: [
           { path: "index.html", contentBase64: Buffer.from(index).toString("base64") },
           { path: "logo.png", contentBase64: Buffer.from(png).toString("base64") },

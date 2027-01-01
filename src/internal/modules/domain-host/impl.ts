@@ -5,7 +5,7 @@ import type { DnsRecordSet, DnsZone, IDomainHost } from "./interface";
 
 /** The resources every action here targets, as `jive org <organization> on` names them. */
 export const ZONE_RESOURCE = "domain-host.zone";
-export const RECORD_SET_RESOURCE = "domain-host.recordSet";
+export const RECORD_SET_RESOURCE = "domain-host.record-set";
 
 /** Formats a canonical lowercase `domain-host.recordSet` ID: `<zone>/<relativeName>/<type>`. */
 export function recordSetId(input: { readonly zone: string; readonly name: string; readonly type: string }): string {

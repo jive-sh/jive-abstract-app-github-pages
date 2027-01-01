@@ -16,7 +16,7 @@ import type { OrganizationAction } from "../src/internal/modules/jive-cli/interf
  * answers as Jive's command line does.
  */
 
-const action: OrganizationAction = { organization: "jive-sh", resource: "static-site-host.site", action: "publishedFiles", input: { id: "jive-sh/docs" } };
+const action: OrganizationAction = { organization: "jive-sh", resource: "static-site-host.site", action: "published-files", input: { id: "jive-sh/docs" } };
 
 let fake: FakeJiveOnPath;
 beforeEach(() => {
@@ -67,8 +67,8 @@ describe("a job with a jive of its own", () => {
     const before = inputFolders();
     expect(await run(withFakeJive())).toEqual(Result.succeed({ status: "found", headSha: JSON.parse("null"), files: [] }));
     const call = Option.getOrThrow(Arr.head(fake.read().calls));
-    expect(call.args.slice(0, 6)).toEqual(["org", "jive-sh", "on", "static-site-host.site", "publishedFiles", "--input"]);
     const inputArgument = Option.getOrThrow(Arr.get(call.args, 6));
+    expect(call.args).toEqual(["org", "jive-sh", "on", "static-site-host.site", "published-files", "--input", inputArgument]);
     expect(inputArgument).toMatch(/^@\/.+\/input\.json$/);
     expect(call.input).toEqual({ id: "jive-sh/docs" });
     // The input's folder is gone once the command is done.
@@ -77,10 +77,10 @@ describe("a job with a jive of its own", () => {
   });
 
   test("fails with what it printed on stderr when it exits non-zero, as a refusal does", async () => {
-    fake.write({ ...emptySite, refusals: { publishedFiles: 'Error: repository:1000 has no grant of "publish" on the site "jive-sh/docs"' } });
+    fake.write({ ...emptySite, refusals: { "published-files": 'Error: repository:1000 has no grant of "publish" on the site "jive-sh/docs"' } });
     expect(await run(withFakeJive())).toEqual(
       Result.fail(
-        'jive org jive-sh on static-site-host.site publishedFiles exited with code 1: Error: repository:1000 has no grant of "publish" on the site "jive-sh/docs"',
+        'jive org jive-sh on static-site-host.site published-files exited with code 1: Error: repository:1000 has no grant of "publish" on the site "jive-sh/docs"',
       ),
     );
   });

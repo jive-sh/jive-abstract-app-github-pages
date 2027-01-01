@@ -45,7 +45,7 @@ const decodeArguments = Schema.decodeUnknownOption(
     Schema.Literal("org"),
     Schema.String,
     Schema.Literal("on"),
-    Schema.Literals(["static-site-host.site", "domain-host.zone", "domain-host.recordSet"]),
+    Schema.Literals(["static-site-host.site", "domain-host.zone", "domain-host.record-set"]),
     Schema.String,
     Schema.Literal("--input"),
     Schema.String,
@@ -116,7 +116,7 @@ function main(): number {
     });
   }
 
-  if (resource === "domain-host.recordSet") {
+  if (resource === "domain-host.record-set") {
     switch (action) {
       case "get": {
         const { id } = decodeIdInput(input);
@@ -164,9 +164,9 @@ function main(): number {
   }
 
   switch (action) {
-    case "publishedFiles":
+    case "published-files":
       return answer(encodeFound({ status: "found", headSha: state.headSha, files: state.files }));
-    case "stageFiles": {
+    case "stage-files": {
       const staged = decodeStage(input).files.map(({ path, contentBase64 }) => ({
         path,
         sha: gitBlobSha(new Uint8Array(Buffer.from(contentBase64, "base64"))),
