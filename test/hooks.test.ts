@@ -237,7 +237,8 @@ describe("hooks", () => {
         .map((path) => ({ path, sha: gitBlobSha(readFileSync(join(dist, path))) }));
     const commands = () => fake.read().calls.map(({ args }) => args);
     const inputOf = (index: number) => Option.getOrThrow(Arr.get(fake.read().calls, index)).input;
-    const on = (resource: string) => (action: string) => ["org", "jive-sh", "on", resource, action, "--input", expect.stringMatching(/^@.+[\\/]input\.json$/)];
+    const inputFile = expect.stringMatching(/^@.+[\\/]input\.json$/);
+    const on = (resource: string) => (action: string) => ["org", "jive-sh", "on", resource, action, "--input", inputFile];
     const site = on("static-site-host.site");
     const zone = on("domain-host.zone");
     const recordSet = on("domain-host.record-set");
@@ -271,13 +272,11 @@ describe("hooks", () => {
     });
 
     test("a refusal of the organization's is the deploy's failure, quoted, and nothing more is asked", async () => {
-      fake.write({
-        ...emptySite,
-        refusals: { "published-files": 'Error: repository:1000 has no grant of "publish" on the site "jive-sh/github-pages-fixture"' },
-      });
+      const refusal = 'Error: repository:1000 has no grant of "publish" on the site "jive-sh/github-pages-fixture"';
+      fake.write({ ...emptySite, refusals: { "published-files": refusal } });
       const { exitCode, stderr } = await deploy();
       expect(exitCode).toBe(1);
-      expect(stderr).toContain('jive org jive-sh on static-site-host.site published-files exited with code 1: Error: repository:1000 has no grant of "publish"');
+      expect(stderr).toContain(`jive org jive-sh on static-site-host.site published-files exited with code 1: ${refusal}`);
       expect(commands()).toEqual([site("published-files")]);
     });
 
@@ -315,7 +314,8 @@ describe("hooks", () => {
         const firstProd = await deploy();
         expect({ exitCode: firstProd.exitCode, stderr: firstProd.exitCode === 0 ? "" : firstProd.stderr }).toEqual({ exitCode: 0, stderr: "" });
         expect(commands()).toEqual([...firstDeploy, ...dnsReads, recordSet("update")]);
-        expect(fake.read().calls.slice(firstDeploy.length).map(({ input }) => input)).toEqual([
+        const dnsCalls = fake.read().calls.slice(firstDeploy.length);
+        expect(dnsCalls.map(({ input }) => input)).toEqual([
           { id: "docs.jive.sh" },
           { id: "jive.sh" },
           { id: initialRecordSet.id },
