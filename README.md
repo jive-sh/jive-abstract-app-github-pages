@@ -9,8 +9,8 @@ configured — reconciles its DNS `CNAME` record (`<domain> -> <owner>.github.io
 (failing CI hard if reconciliation cannot complete). The repository keeps no secret, and the deploy job holds no GitHub
 or DNS credential.
 
-Its CLI is `jive-app-github-pages`, so the target command for a new site is `jive create app github pages`. Today
-the same thing is `jive-app-github-pages create <directory>`.
+Its CLI is `jive-app-github-pages`. New sites can be created via `jive create app github pages` (rendered from
+`src/template/` via `jive-abstract-abstraction`) or `jive-app-github-pages create <directory>`.
 
 ## Vocabulary
 
@@ -307,8 +307,8 @@ or any Jive server:
   source against the fixture site in `test/fixture`. `deploy` runs against a `jive` on `PATH` that stands in for the
   organization (`test/fake-jive.ts`), keeping the site's files and DNS zones/record sets between deploys: a first
   deploy, a second that stages nothing, a refusal, a failed build, and custom-domain DNS reconciliation (create/update,
-  idempotency, and DNS refusal failing non-zero). It also runs `create`, then the new package's own build, audit and
-  `dev`.
+  idempotency, and DNS refusal failing non-zero). It also runs `create`, encodes and renders `src/template/` through
+  `jive-abstract-abstraction`, and runs each resulting package's own build, audit, and `dev`.
 
 What only a consumer's pipeline can test: that the organization's server and its GitHub connector accept the deploy
 job and refuse the rest, that `bun x @jive-sh/jive` signs in as the job, that the connector writes the files to

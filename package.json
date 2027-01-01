@@ -19,16 +19,17 @@
   "devDependencies": {
     "@types/bun": "^1.3.14",
     "effect": "^4.0.0",
+    "jive-abstract-abstraction": "0.12.1",
     "typescript": "^5.9.3"
   },
   "scripts": {
-    "jive:cicd:build:plan": "jive-library cicd build-plan",
-    "jive:cicd:build": "jive-library cicd build",
-    "jive:cicd:audit": "jive-library cicd audit",
-    "jive:cicd:deploy:plan": "jive-library cicd deploy-plan",
-    "jive:cicd:upload-artifacts": "jive-library cicd upload-artifacts",
-    "jive:cicd:deploy": "jive-library cicd deploy",
-    "dev": "jive-library dev"
+    "jive:cicd:build:plan": "jive-abstraction cicd build-plan",
+    "jive:cicd:build": "jive-abstraction cicd build",
+    "jive:cicd:audit": "jive-abstraction cicd audit",
+    "jive:cicd:deploy:plan": "jive-abstraction cicd deploy-plan",
+    "jive:cicd:upload-artifacts": "jive-abstraction cicd upload-artifacts",
+    "jive:cicd:deploy": "jive-abstraction cicd deploy",
+    "dev": "jive-abstraction dev"
   },
   "jive": {
     "library": {
@@ -36,6 +37,11 @@
         "README.md",
         "tsconfig.json"
       ]
+    },
+    "abstract": {
+      "replacements": {
+        "example-app-github-pages": "packageName"
+      }
     }
   }
 }

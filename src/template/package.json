@@ -1,0 +1,26 @@
+{
+  "$schema": "./package.schema.json",
+  "name": "example-app-github-pages",
+  "version": "0.1.0",
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "jive:cicd:build:plan": "jive-app-github-pages cicd build-plan",
+    "jive:cicd:build": "jive-app-github-pages cicd build",
+    "jive:cicd:audit": "jive-app-github-pages cicd audit",
+    "jive:cicd:deploy:plan": "jive-app-github-pages cicd deploy-plan",
+    "jive:cicd:upload-artifacts": "jive-app-github-pages cicd upload-artifacts",
+    "jive:cicd:deploy": "jive-app-github-pages cicd deploy",
+    "build": "bun build ./src/index.html --outdir dist",
+    "dev": "jive-app-github-pages dev"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.3.14",
+    "jive-abstract-app-github-pages": "^0.14.0"
+  },
+  "jive": {
+    "app-github-pages": {
+      "domain": null
+    }
+  }
+}
